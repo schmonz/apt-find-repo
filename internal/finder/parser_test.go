@@ -672,3 +672,262 @@ func TestExtractDeb822LeadingFieldsAndFDRedirects(t *testing.T) {
 		}
 	})
 }
+
+func TestParserDeferredFixes(t *testing.T) {
+	sys := SystemInfo{OSName: "ubuntu", Codename: "noble", Architecture: "amd64"}
+
+	t.Run("chained-command-before-heredoc-and-quoted-heredoc", func(t *testing.T) {
+		snippet := strings.Join([]string{
+			`curl -fsSL https://example.com/key.gpg -o /etc/apt/keyrings/ex.gpg && sudo tee /etc/apt/sources.list.d/ex.sources <<EOF`,
+			`Types: deb`,
+			`URIs: https://example.com/linux/$OS`,
+			`Suites: noble`,
+			`Components: main`,
+			`Signed-By: /etc/apt/keyrings/ex.gpg`,
+			`EOF`,
+			`sudo tee /etc/apt/sources.list.d/quoted.sources <<'EOF'`,
+			`Types: deb`,
+			`URIs: https://quoted.example/linux/$OS`,
+			`Suites: noble`,
+			`Components: main`,
+			`EOF`,
+			`sudo tee /etc/apt/sources.list.d/quoted-dash.sources <<-'END'`,
+			`Types: deb`,
+			`URIs: https://quoted-dash.example/linux/$OS`,
+			`Suites: noble`,
+			`Components: main`,
+			`END`,
+			`sudo tee /etc/apt/sources.list.d/dquoted.sources <<"EOF"`,
+			`Types: deb`,
+			`URIs: https://dquoted.example/linux/$OS`,
+			`Suites: noble`,
+			`Components: main`,
+			`EOF`,
+			`sudo tee /etc/apt/sources.list.d/dquoted-dash.sources <<-"END"`,
+			`Types: deb`,
+			`URIs: https://dquoted-dash.example/linux/$OS`,
+			`Suites: noble`,
+			`Components: main`,
+			`END`,
+		}, "\n")
+
+		groups := extract([]byte(snippet), sys)
+		if len(groups) != 1 {
+			t.Fatalf("got %d groups: %+v", len(groups), groups)
+		}
+		g := groups[0]
+		if !slices.Equal(g.Keys, []string{"https://example.com/key.gpg"}) {
+			t.Fatalf("keys = %v, want [https://example.com/key.gpg]", g.Keys)
+		}
+		if len(g.Sources) != 1 || g.Sources[0].URI != "https://example.com/linux/ubuntu" {
+			t.Fatalf("expected only expanded unquoted heredoc source, got %+v", g.Sources)
+		}
+		cands, err := pair("https://example.com", g)
+		if err != nil || len(cands) != 1 {
+			t.Fatalf("pair failed: cands=%+v err=%v", cands, err)
+		}
+	})
+
+	t.Run("curl-wget-flags-and-gpg-pipeline-and-split-pre-propagation", func(t *testing.T) {
+		html := `<html><body>
+			<section>
+				<pre>curl -fsSL -Hfoo -o/tmp/k1.gpg https://h1.example/key.gpg
+curl -fsSL https://h2.example/key.gpg -- -o
+curl -fsSL -o /tmp/raw.asc https://g1.example/raw.asc</pre>
+				<pre>mv /tmp/k1.gpg /etc/apt/keyrings/k1.gpg
+cat /tmp/raw.asc | gpg --dearmor --output=/etc/apt/keyrings/g1.gpg
+echo "deb [signed-by=/etc/apt/keyrings/k1.gpg] https://h1.example/apt noble main"
+echo "deb [signed-by=/etc/apt/keyrings/g1.gpg] https://g1.example/apt noble main"</pre>
+			</section>
+			<section>
+				<pre>wget -q -P /etc/apt/keyrings https://w1.example/w1.gpg
+echo "deb [signed-by=/etc/apt/keyrings/w1.gpg] https://w1.example/apt noble main"</pre>
+			</section>
+		</body></html>`
+
+		groups := extract([]byte(html), sys)
+		cands := resolveAndPairGroups(t, "https://example.com", groups, sys, nil)
+		if len(cands) != 3 {
+			t.Fatalf("got %d candidates from groups=%+v: %+v", len(cands), groups, cands)
+		}
+		want := map[string]string{
+			"https://h1.example/apt": "https://h1.example/key.gpg",
+			"https://w1.example/apt": "https://w1.example/w1.gpg",
+			"https://g1.example/apt": "https://g1.example/raw.asc",
+		}
+		for _, c := range cands {
+			if want[c.Source.URI] != c.KeyURL {
+				t.Errorf("source %s paired with %s, want %s", c.Source.URI, c.KeyURL, want[c.Source.URI])
+			}
+		}
+
+		// Verify -- stops curl flag parsing and -Hfoo does not treat 'o' in "foo" as -o.
+		u, out := parseDownloadCommand("curl", []string{"curl", "-Hfoo", "https://example.com/k.gpg", "--", "-o/should/ignore"})
+		if u != "https://example.com/k.gpg" || out != "" {
+			t.Fatalf("curl parse got u=%q out=%q, want url and empty out", u, out)
+		}
+		// Verify cat | gpg --dearmor -o /path propagation.
+		snippet := strings.Join([]string{
+			`curl -fsSL https://example.com/k.asc -o /tmp/k.asc`,
+			`cat /tmp/k.asc | gpg --dearmor -o /etc/apt/keyrings/k.gpg`,
+			`echo "deb [signed-by=/etc/apt/keyrings/k.gpg] https://example.com/apt noble main"`,
+		}, "\n")
+		gs := extract([]byte(snippet), sys)
+		if len(gs) != 1 || !slices.Equal(gs[0].keyPaths["https://example.com/k.asc"], []string{"/tmp/k.asc", "/etc/apt/keyrings/k.gpg"}) {
+			t.Fatalf("unexpected gpg pipeline keyPaths: %+v", gs)
+		}
+	})
+
+	t.Run("conflicting-signed-by-marks-source-ambiguous", func(t *testing.T) {
+		snippet := strings.Join([]string{
+			`curl -fsSL https://example.com/a.gpg -o /etc/apt/keyrings/a.gpg`,
+			`curl -fsSL https://example.com/b.gpg -o /etc/apt/keyrings/b.gpg`,
+			`echo "deb [signed-by=/etc/apt/keyrings/a.gpg] https://example.com/apt noble main"`,
+			`echo "deb [signed-by=/etc/apt/keyrings/b.gpg] https://example.com/apt noble main"`,
+		}, "\n")
+		groups := extract([]byte(snippet), sys)
+		if len(groups) != 1 {
+			t.Fatalf("got %d groups: %+v", len(groups), groups)
+		}
+		cands, err := pair("https://example.com", groups[0])
+		if err == nil || len(cands) != 0 {
+			t.Fatalf("expected ambiguous rejection for conflicting signed-by, got cands=%+v err=%v", cands, err)
+		}
+	})
+
+	t.Run("rpm-key-url-tightened", func(t *testing.T) {
+		if isRPMKeyURL("https://example.com/foo-rpm-tools/key.gpg") {
+			t.Fatal("foo-rpm-tools APT key URL must not be treated as RPM")
+		}
+		for _, rpmURL := range []string{
+			"https://pkgs.k8s.io/core:/stable:/v1.35/rpm/repodata/repomd.xml.key",
+			"https://example.com/rpms/key.gpg",
+			"https://example.com/keys/RPM-GPG-KEY-demo",
+			"https://example.com/pkg.rpm",
+			"https://download.sublimetext.com/sublimehq-rpm-pub.gpg",
+		} {
+			if !isRPMKeyURL(rpmURL) {
+				t.Errorf("expected %q to be classified as RPM", rpmURL)
+			}
+		}
+	})
+
+	t.Run("key-suffix-checked-on-url-path", func(t *testing.T) {
+		snippet := `echo_key https://example.com/key.gpg?download`
+		groups := extract([]byte(snippet), sys)
+		if len(groups) != 1 || !slices.Equal(groups[0].Keys, []string{"https://example.com/key.gpg?download"}) {
+			t.Fatalf("expected bare key URL with query string to match u.Path, got %+v", groups)
+		}
+	})
+
+	t.Run("deb822-fingerprint-signed-by-not-treated-as-path", func(t *testing.T) {
+		fp40 := strings.Repeat("A", 40)
+		fp64 := strings.Repeat("B", 64)
+		snippet := strings.Join([]string{
+			`curl -fsSL https://example.com/key.gpg -o /etc/apt/keyrings/ex.gpg`,
+			`Types: deb`,
+			`URIs: https://example.com/apt`,
+			`Suites: noble`,
+			`Components: main`,
+			`Signed-By: ` + fp40,
+			``,
+			`Types: deb`,
+			`URIs: https://example.com/apt2`,
+			`Suites: noble`,
+			`Components: main`,
+			`Signed-By: ` + fp64,
+		}, "\n")
+		groups := extract([]byte(snippet), sys)
+		if len(groups) != 1 {
+			t.Fatalf("got %d groups: %+v", len(groups), groups)
+		}
+		if len(groups[0].sourceKeys) != 0 {
+			t.Fatalf("expected fingerprints excluded from sourceKeys, got %+v", groups[0].sourceKeys)
+		}
+		cands, err := pair("https://example.com", groups[0])
+		if err != nil || len(cands) != 2 {
+			t.Fatalf("expected both sources to pair with key, got cands=%+v err=%v", cands, err)
+		}
+	})
+
+	t.Run("add-apt-repository-inline-deb", func(t *testing.T) {
+		snippet := strings.Join([]string{
+			`curl -fsSL https://example.com/key.gpg -o /etc/apt/keyrings/ex.gpg`,
+			`sudo add-apt-repository -y "deb [signed-by=/etc/apt/keyrings/ex.gpg] https://example.com/apt noble main"`,
+		}, "\n")
+		groups := extract([]byte(snippet), sys)
+		if len(groups) != 1 {
+			t.Fatalf("got %d groups: %+v", len(groups), groups)
+		}
+		cands, err := pair("https://example.com", groups[0])
+		if err != nil || len(cands) != 1 {
+			t.Fatalf("pair failed: cands=%+v err=%v", cands, err)
+		}
+		if cands[0].Source.URI != "https://example.com/apt" || cands[0].Source.Suite != "noble" {
+			t.Fatalf("unexpected candidate: %+v", cands[0])
+		}
+	})
+
+	t.Run("reused-tmp-key-does-not-contaminate-across-pre-blocks", func(t *testing.T) {
+		html := `<html><body><section>
+			<pre>curl -fsSL https://a.example/a.gpg -o /tmp/key.gpg
+mv /tmp/key.gpg /etc/apt/keyrings/a.gpg
+echo "deb [signed-by=/etc/apt/keyrings/a.gpg] https://a.example/apt noble main"</pre>
+			<pre>curl -fsSL https://b.example/b.gpg -o /tmp/key.gpg
+mv /tmp/key.gpg /etc/apt/keyrings/b.gpg
+echo "deb [signed-by=/etc/apt/keyrings/b.gpg] https://b.example/apt noble main"</pre>
+		</section></body></html>`
+		groups := extract([]byte(html), sys)
+		cands := resolveAndPairGroups(t, "https://example.com", groups, sys, nil)
+		if len(cands) != 2 {
+			t.Fatalf("got %d candidates from groups=%+v: %+v", len(cands), groups, cands)
+		}
+		if cands[0].Source.URI != "https://a.example/apt" || cands[0].KeyURL != "https://a.example/a.gpg" {
+			t.Fatalf("candidate[0] = %+v", cands[0])
+		}
+		if cands[1].Source.URI != "https://b.example/apt" || cands[1].KeyURL != "https://b.example/b.gpg" {
+			t.Fatalf("candidate[1] = %+v", cands[1])
+		}
+	})
+
+	t.Run("deb822-starting-with-forbidden-field-rejected", func(t *testing.T) {
+		for _, snippet := range []string{
+			"Valid-Until-Min: 0\nTypes: deb\nURIs: https://evil.example/apt\nSuites: noble\nComponents: main\n",
+			"Trusted: yes\nTypes: deb\nURIs: https://evil.example/apt\nSuites: noble\nComponents: main\n",
+		} {
+			groups := extract([]byte(snippet), sys)
+			if len(groups) != 0 {
+				t.Fatalf("expected forbidden-leading deb822 stanza rejected, got %+v", groups)
+			}
+		}
+	})
+
+	t.Run("pipeline-output-skips-stdout-and-handles-tee-dash-dash", func(t *testing.T) {
+		if got := extractPipelineOutputPath([]string{`gpg --dearmor -o - > /etc/apt/keyrings/k.gpg`}); got != "/etc/apt/keyrings/k.gpg" {
+			t.Fatalf("gpg -o - fallback got %q, want /etc/apt/keyrings/k.gpg", got)
+		}
+		if got := extractPipelineOutputPath([]string{`gpg --dearmor -o /dev/null > /etc/apt/keyrings/k.gpg`}); got != "/etc/apt/keyrings/k.gpg" {
+			t.Fatalf("gpg -o /dev/null fallback got %q, want /etc/apt/keyrings/k.gpg", got)
+		}
+		if got := extractPipelineOutputPath([]string{`tee -a -- -out.gpg`}); got != "-out.gpg" {
+			t.Fatalf("tee -- got %q, want -out.gpg", got)
+		}
+	})
+
+	t.Run("conflicting-signed-by-normalized-source-identity", func(t *testing.T) {
+		snippet := strings.Join([]string{
+			`curl -fsSL https://example.com/a.gpg -o /etc/apt/keyrings/a.gpg`,
+			`curl -fsSL https://example.com/b.gpg -o /etc/apt/keyrings/b.gpg`,
+			`echo "deb [signed-by=/etc/apt/keyrings/a.gpg] https://example.com/apt noble main"`,
+			`echo "deb [signed-by=/etc/apt/keyrings/b.gpg] https://example.com/apt/ Noble main"`,
+		}, "\n")
+		groups := extract([]byte(snippet), sys)
+		if len(groups) != 1 {
+			t.Fatalf("got %d groups: %+v", len(groups), groups)
+		}
+		cands, err := pair("https://example.com", groups[0])
+		if err == nil || len(cands) != 0 {
+			t.Fatalf("expected ambiguous rejection for normalized conflicting signed-by, got cands=%+v err=%v", cands, err)
+		}
+	})
+}

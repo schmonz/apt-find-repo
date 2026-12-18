@@ -2,97 +2,53 @@ package finder
 
 import (
 	"bufio"
-	"bytes"
-	"compress/gzip"
 	"fmt"
 	"io"
-	"net/http"
+	"regexp"
+	"slices"
 	"strings"
 )
 
-// parseDebLine extracts URL, distribution, and component from a deb source line
-func parseDebLine(debLine string) (url, dist, component string, err error) {
-	sources, err := parseSources(debLine, SystemInfo{})
-	if err != nil {
-		return "", "", "", err
+// compilePackageGlob compiles a package glob where only '*' and '?' are wildcards
+// and all other characters (including punctuation and backslashes) match literally
+// against the entire package name.
+func compilePackageGlob(glob string) (*regexp.Regexp, error) {
+	if glob == "" {
+		return nil, fmt.Errorf("empty package pattern")
 	}
-	if len(sources) == 0 {
-		return "", "", "", fmt.Errorf("invalid deb line format")
+	var sb strings.Builder
+	sb.WriteByte('^')
+	for _, r := range glob {
+		switch r {
+		case '*':
+			sb.WriteString(".*")
+		case '?':
+			sb.WriteByte('.')
+		default:
+			sb.WriteString(regexp.QuoteMeta(string(r)))
+		}
 	}
-	url = sources[0].URI
-	dist = sources[0].Suite
-	if len(sources[0].Components) > 0 {
-		component = sources[0].Components[0]
-	}
-	return url, dist, component, nil
+	sb.WriteByte('$')
+	return regexp.Compile(sb.String())
 }
 
-// FetchPackageList retrieves the list of packages from a deb repository
-func FetchPackageList(debLine string) ([]string, error) {
-	url, dist, comp, err := parseDebLine(debLine)
+// matchPackages returns sorted, deduplicated package names matching the entire
+// glob pattern. Only '*' and '?' act as wildcards; all other characters match literally.
+func matchPackages(pattern string, packages []string) []string {
+	re, err := compilePackageGlob(pattern)
 	if err != nil {
-		return nil, err
+		return nil
 	}
-
-	// Remove trailing slash from URL to avoid double slashes
-	url = strings.TrimSuffix(url, "/")
-
-	// Try common architectures
-	arches := []string{"amd64", "all"}
-
-	var lastErr error
-	for _, arch := range arches {
-		// Try Packages.gz first (smaller), then uncompressed
-		urls := []string{
-			fmt.Sprintf("%s/dists/%s/%s/binary-%s/Packages.gz", url, dist, comp, arch),
-			fmt.Sprintf("%s/dists/%s/%s/binary-%s/Packages", url, dist, comp, arch),
-		}
-
-		for _, pkgURL := range urls {
-			packages, err := fetchAndParsePackages(pkgURL)
-			if err != nil {
-				lastErr = err
-				continue
-			}
-			if len(packages) > 0 {
-				return packages, nil
-			}
+	seen := make(map[string]bool)
+	var matched []string
+	for _, pkg := range packages {
+		if !seen[pkg] && re.MatchString(pkg) {
+			seen[pkg] = true
+			matched = append(matched, pkg)
 		}
 	}
-
-	// If all attempts failed, return the last error instead of empty list
-	if lastErr != nil {
-		return nil, fmt.Errorf("failed to fetch package list: %w", lastErr)
-	}
-
-	return []string{}, nil
-}
-
-// fetchAndParsePackages downloads and parses a Packages file
-func fetchAndParsePackages(url string) ([]string, error) {
-	resp, err := http.Get(url)
-	if err != nil {
-		return nil, fmt.Errorf("GET failed: %w", err)
-	}
-	defer resp.Body.Close()
-
-	if resp.StatusCode != 200 {
-		return nil, fmt.Errorf("HTTP %d for %s", resp.StatusCode, url)
-	}
-
-	var reader io.Reader = resp.Body
-
-	// Decompress if gzipped
-	if strings.HasSuffix(url, ".gz") {
-		gz, err := gzip.NewReader(resp.Body)
-		if err != nil {
-			return nil, err
-		}
-		defer gz.Close()
-		reader = gz
-	}
-
-	return parsePackages(reader, "")
+	slices.Sort(matched)
+	return matched
 }
 
 const maxPackagesLineBytes = 4 * 1024 * 1024
@@ -142,10 +98,4 @@ func parsePackages(r io.Reader, arch string) ([]string, error) {
 	flush()
 
 	return packages, nil
-}
-
-// parsePackagesFile extracts package names from Debian Packages file format
-func parsePackagesFile(data []byte) []string {
-	packages, _ := parsePackages(bytes.NewReader(data), "")
-	return packages
 }

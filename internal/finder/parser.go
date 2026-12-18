@@ -2,8 +2,6 @@ package finder
 
 import (
 	"bytes"
-	"fmt"
-	"io"
 	"net/url"
 	"path"
 	"regexp"
@@ -62,28 +60,45 @@ func (e *Evidence) addPPA(ppa string) {
 	e.PPAs = dedupAppend(e.PPAs, ppa)
 }
 
+const ambiguousSignedBy = "\x00AMBIGUOUS\x00"
+
 func (e *Evidence) addSource(src Source, signedBy string) {
 	key := sourceIdentity(src)
+	recordSignedBy := func(existing bool) {
+		if signedBy == ambiguousSignedBy {
+			if e.sourceKeys == nil {
+				e.sourceKeys = make(map[string]string)
+			}
+			e.sourceKeys[key] = ambiguousSignedBy
+			return
+		}
+		clean := cleanLocalPath(signedBy)
+		if clean == "" {
+			return
+		}
+		if e.sourceKeys == nil {
+			e.sourceKeys = make(map[string]string)
+		}
+		if !existing {
+			e.sourceKeys[key] = clean
+			return
+		}
+		prev, ok := e.sourceKeys[key]
+		if !ok || prev == "" {
+			e.sourceKeys[key] = clean
+		} else if prev != clean {
+			e.sourceKeys[key] = ambiguousSignedBy
+		}
+	}
+
 	for _, existing := range e.Sources {
 		if sourceIdentity(existing) == key {
-			if signedBy != "" {
-				if e.sourceKeys == nil {
-					e.sourceKeys = make(map[string]string)
-				}
-				if _, ok := e.sourceKeys[key]; !ok {
-					e.sourceKeys[key] = cleanLocalPath(signedBy)
-				}
-			}
+			recordSignedBy(true)
 			return
 		}
 	}
 	e.Sources = append(e.Sources, src)
-	if signedBy != "" {
-		if e.sourceKeys == nil {
-			e.sourceKeys = make(map[string]string)
-		}
-		e.sourceKeys[key] = cleanLocalPath(signedBy)
-	}
+	recordSignedBy(false)
 }
 
 func (e Evidence) empty() bool {
@@ -153,7 +168,7 @@ func dedupAppend(dst []string, val string) []string {
 }
 
 func sourceIdentity(s Source) string {
-	return s.URI + "\x00" + s.Suite + "\x00" + strings.Join(s.Components, " ") + "\x00" + strings.Join(s.Architectures, " ")
+	return canonicalSourceURIKey(s.URI) + "\x00" + strings.ToLower(s.Suite) + "\x00" + strings.Join(s.Components, " ") + "\x00" + strings.Join(s.Architectures, " ")
 }
 
 func cleanLocalPath(p string) string {
@@ -168,10 +183,8 @@ var (
 	keyTokenRe         = regexp.MustCompile(`https?://[^\s<>"'\\]+`)
 	keySuffixRe        = regexp.MustCompile(`(?:\.(?:gpg|asc|key)|/gpgkey|/gpg|/public_key)$`)
 	ppaRe              = regexp.MustCompile(`ppa:([a-zA-Z0-9][a-zA-Z0-9._-]*)/([a-zA-Z0-9][a-zA-Z0-9._-]*)`)
-	heredocRe          = regexp.MustCompile(`<<-?\s*['"]?([A-Za-z_][A-Za-z0-9_-]*)['"]?`)
-	debLineRe          = regexp.MustCompile(`\bdeb[ \t]+(?:\[[^\]]+\][ \t]+)?https?://[^\s'"]+(?:[ \t]+(?:\./|[a-zA-Z0-9][a-zA-Z0-9._-]*))+`)
+	heredocRe          = regexp.MustCompile(`<<-?\s*(?:'([A-Za-z_][A-Za-z0-9_-]*)'|"([A-Za-z_][A-Za-z0-9_-]*)"|([A-Za-z_][A-Za-z0-9_-]*))`)
 	continuationRe     = regexp.MustCompile(`\\\r?\n[ \t]*`)
-	wsRe               = regexp.MustCompile(`[ \t]+`)
 	dpkgArchTemplateRe = regexp.MustCompile(`\$\(\s*dpkg\s+--print-architecture\s*\)|` + "`" + `\s*dpkg\s+--print-architecture\s*` + "`")
 	lsbCodeTemplateRe  = regexp.MustCompile(`\$\(\s*lsb_release\s+(?:-cs|-sc)\s*\)|` + "`" + `\s*lsb_release\s+(?:-cs|-sc)\s*` + "`")
 	dockerOSRelRe      = regexp.MustCompile(`\$\(\s*(?:\.|source)\s+/etc/os-release\s*&&\s*echo\s+"?\$\{UBUNTU_CODENAME:-\$VERSION_CODENAME\}"?\s*\)`)
@@ -207,6 +220,7 @@ func extract(body []byte, sys SystemInfo) []Evidence {
 
 	var groups []Evidence
 	groupIdx := make(map[any]int)
+	groupLocalFiles := make(map[any]map[string][]string)
 
 	addToGroup := func(container any, ev Evidence) {
 		if ev.empty() {
@@ -238,7 +252,12 @@ func extract(body []byte, sys SystemInfo) []Evidence {
 			return
 		}
 
-		ev := extractText(s.Text(), sys)
+		lf := groupLocalFiles[container]
+		if lf == nil {
+			lf = make(map[string][]string)
+			groupLocalFiles[container] = lf
+		}
+		ev := extractTextWithFiles(s.Text(), sys, lf)
 		addToGroup(container, ev)
 	})
 
@@ -310,6 +329,10 @@ func extractHrefEvidence(raw string) Evidence {
 }
 
 func extractText(raw string, sys SystemInfo) Evidence {
+	return extractTextWithFiles(raw, sys, make(map[string][]string))
+}
+
+func extractTextWithFiles(raw string, sys SystemInfo, localFiles map[string][]string) Evidence {
 	var ev Evidence
 	normalized := strings.ReplaceAll(raw, "\r\n", "\n")
 	normalized = strings.ReplaceAll(normalized, "\r", "\n")
@@ -319,7 +342,6 @@ func extractText(raw string, sys SystemInfo) Evidence {
 
 	joined := continuationRe.ReplaceAllString(normalized, " ")
 	lines := strings.Split(joined, "\n")
-	localFiles := make(map[string][]string)
 
 	for i := 0; i < len(lines); i++ {
 		line := strings.TrimSpace(lines[i])
@@ -328,20 +350,49 @@ func extractText(raw string, sys SystemInfo) Evidence {
 		}
 
 		// Handle heredocs before splitting commands so multi-line stanzas stay intact.
-		if m := heredocRe.FindStringSubmatch(line); m != nil {
-			delim := m[1]
-			var bodyLines []string
-			j := i + 1
-			for j < len(lines) && strings.TrimSpace(lines[j]) != delim {
-				bodyLines = append(bodyLines, lines[j])
-				j++
+		if heredocRe.MatchString(line) {
+			cmds := splitShellCommands(line)
+			heredocIdx := -1
+			for idx, cmd := range cmds {
+				if heredocRe.MatchString(cmd) {
+					heredocIdx = idx
+					break
+				}
 			}
-			i = j
-			if !isNonAPTHeredocTarget(line) {
-				heredocBody := substituteTemplates(strings.Join(bodyLines, "\n"), sys)
-				extractSourcesFromPayload(heredocBody, sys, &ev)
+			if heredocIdx >= 0 {
+				hm := heredocRe.FindStringSubmatch(cmds[heredocIdx])
+				delim := hm[1]
+				quoted := hm[1] != "" || hm[2] != ""
+				if delim == "" {
+					delim = hm[2]
+				}
+				if delim == "" {
+					delim = hm[3]
+				}
+				var bodyLines []string
+				j := i + 1
+				for j < len(lines) && strings.TrimSpace(lines[j]) != delim {
+					bodyLines = append(bodyLines, lines[j])
+					j++
+				}
+				i = j
+				for idx := 0; idx < heredocIdx; idx++ {
+					sub := substituteTemplates(cmds[idx], sys)
+					processShellCommand(sub, sys, localFiles, &ev)
+				}
+				if !isNonAPTHeredocTarget(cmds[heredocIdx]) {
+					heredocBody := strings.Join(bodyLines, "\n")
+					if !quoted {
+						heredocBody = substituteTemplates(heredocBody, sys)
+					}
+					extractSourcesFromPayload(heredocBody, sys, &ev)
+				}
+				for idx := heredocIdx + 1; idx < len(cmds); idx++ {
+					sub := substituteTemplates(cmds[idx], sys)
+					processShellCommand(sub, sys, localFiles, &ev)
+				}
+				continue
 			}
-			continue
 		}
 
 		// Recognize a standalone deb822 stanza starting with any known deb822 source field.
@@ -407,7 +458,7 @@ func isDeb822StartLine(line string) bool {
 	case "types", "uris", "suites", "components", "architectures", "enabled":
 		return true
 	default:
-		return ignoredDeb822Fields[key]
+		return ignoredDeb822Fields[key] || forbiddenSourceOptions[key]
 	}
 }
 
@@ -489,6 +540,14 @@ func processShellCommand(cmd string, sys SystemInfo, localFiles map[string][]str
 			}
 		}
 		return
+	case "add-apt-repository", "apt-add-repository":
+		for _, arg := range firstTokens[1:] {
+			trimmed := strings.TrimSpace(arg)
+			if hasASCIIPrefixFold(trimmed, "deb ") || hasASCIIPrefixFold(trimmed, "deb\t") {
+				extractSourcesFromPayload(trimmed, sys, ev)
+			}
+		}
+		return
 	case "deb":
 		extractSourcesFromPayload(cmd, sys, ev)
 		return
@@ -497,10 +556,18 @@ func processShellCommand(cmd string, sys SystemInfo, localFiles map[string][]str
 	// Check non-download lines for bare valid key URLs.
 	for _, rawURL := range keyTokenRe.FindAllString(cmd, -1) {
 		u := strings.TrimRight(rawURL, ".,;:)|")
-		if keySuffixRe.MatchString(u) {
+		if hasKeySuffix(u) {
 			ev.addKey(u, "")
 		}
 	}
+}
+
+func hasKeySuffix(raw string) bool {
+	u, err := url.Parse(raw)
+	if err != nil {
+		return false
+	}
+	return keySuffixRe.MatchString(u.Path)
 }
 
 func isNonAPTPipeline(cmd string) bool {
@@ -574,7 +641,7 @@ func processDownloadPipeline(verb string, tokens, stages []string, localFiles ma
 		if isValidGPGURL(urlStr) && !isRPMKeyURL(urlStr) {
 			ev.addKey(urlStr, finalOut)
 			if clean := cleanLocalPath(finalOut); clean != "" {
-				localFiles[clean] = dedupAppend(localFiles[clean], urlStr)
+				localFiles[clean] = []string{urlStr}
 			}
 		}
 	case strings.HasSuffix(lowerURLPath, ".sh") || pipesToShell:
@@ -591,70 +658,113 @@ func isKeyringPath(lowerPath string) bool {
 
 func parseDownloadCommand(verb string, tokens []string) (urlStr, outPath string) {
 	args := tokens[1:]
+	var dirPrefix string
+	endOfFlags := false
 	for i := 0; i < len(args); i++ {
 		tok := args[i]
-		if tok == "--" {
-			continue
-		}
-		if verb == "curl" {
-			if tok == "-o" || tok == "--output" {
-				if i+1 < len(args) {
-					outPath = args[i+1]
-					i++
-				}
+		if !endOfFlags {
+			if tok == "--" {
+				endOfFlags = true
 				continue
 			}
-			if strings.HasPrefix(tok, "--output=") {
-				outPath = strings.TrimPrefix(tok, "--output=")
-				continue
-			}
-			if strings.HasPrefix(tok, "-") && !strings.HasPrefix(tok, "--") {
-				if idx := strings.IndexByte(tok, 'o'); idx > 0 {
-					if idx+1 < len(tok) {
-						outPath = tok[idx+1:]
-					} else if i+1 < len(args) {
+			if verb == "curl" {
+				if tok == "-o" || tok == "--output" {
+					if i+1 < len(args) {
 						outPath = args[i+1]
 						i++
 					}
 					continue
 				}
-				if curlFlagTakesArg(tok) && i+1 < len(args) {
-					i++
+				if strings.HasPrefix(tok, "--output=") {
+					outPath = strings.TrimPrefix(tok, "--output=")
+					continue
 				}
-				continue
-			}
-			if strings.HasPrefix(tok, "--") {
-				if !strings.Contains(tok, "=") && curlLongFlagTakesArg(tok) && i+1 < len(args) {
-					i++
+				if strings.HasPrefix(tok, "-") && !strings.HasPrefix(tok, "--") {
+					for j := 1; j < len(tok); j++ {
+						ch := tok[j]
+						if ch == 'o' {
+							if j+1 < len(tok) {
+								outPath = tok[j+1:]
+							} else if i+1 < len(args) {
+								outPath = args[i+1]
+								i++
+							}
+							break
+						}
+						if curlShortFlagTakesArg(ch) {
+							if j+1 == len(tok) && i+1 < len(args) {
+								i++
+							}
+							break
+						}
+					}
+					continue
 				}
-				continue
-			}
-		} else {
-			if tok == "-O" || tok == "--output-document" {
-				if i+1 < len(args) {
-					outPath = args[i+1]
-					i++
+				if strings.HasPrefix(tok, "--") {
+					if !strings.Contains(tok, "=") && curlLongFlagTakesArg(tok) && i+1 < len(args) {
+						i++
+					}
+					continue
 				}
-				continue
-			}
-			if strings.HasPrefix(tok, "--output-document=") {
-				outPath = strings.TrimPrefix(tok, "--output-document=")
-				continue
-			}
-			if strings.HasPrefix(tok, "-") && !strings.HasPrefix(tok, "--") {
-				if idx := strings.IndexByte(tok, 'O'); idx > 0 {
-					if idx+1 < len(tok) {
-						outPath = tok[idx+1:]
-					} else if i+1 < len(args) {
+			} else {
+				if tok == "-O" || tok == "--output-document" {
+					if i+1 < len(args) {
 						outPath = args[i+1]
 						i++
 					}
 					continue
 				}
-				continue
-			}
-			if strings.HasPrefix(tok, "--") {
-				continue
+				if strings.HasPrefix(tok, "--output-document=") {
+					outPath = strings.TrimPrefix(tok, "--output-document=")
+					continue
+				}
+				if tok == "-P" || tok == "--directory-prefix" {
+					if i+1 < len(args) {
+						dirPrefix = args[i+1]
+						i++
+					}
+					continue
+				}
+				if strings.HasPrefix(tok, "--directory-prefix=") {
+					dirPrefix = strings.TrimPrefix(tok, "--directory-prefix=")
+					continue
+				}
+				if strings.HasPrefix(tok, "-") && !strings.HasPrefix(tok, "--") {
+					for j := 1; j < len(tok); j++ {
+						ch := tok[j]
+						if ch == 'O' {
+							if j+1 < len(tok) {
+								outPath = tok[j+1:]
+							} else if i+1 < len(args) {
+								outPath = args[i+1]
+								i++
+							}
+							break
+						}
+						if ch == 'P' {
+							if j+1 < len(tok) {
+								dirPrefix = tok[j+1:]
+							} else if i+1 < len(args) {
+								dirPrefix = args[i+1]
+								i++
+							}
+							break
+						}
+						if wgetShortFlagTakesArg(ch) {
+							if j+1 == len(tok) && i+1 < len(args) {
+								i++
+							}
+							break
+						}
+					}
+					continue
+				}
+				if strings.HasPrefix(tok, "--") {
+					if !strings.Contains(tok, "=") && wgetLongFlagTakesArg(tok) && i+1 < len(args) {
+						i++
+					}
+					continue
+				}
 			}
 		}
 		if strings.HasPrefix(tok, "http://") || strings.HasPrefix(tok, "https://") {
@@ -663,16 +773,36 @@ func parseDownloadCommand(verb string, tokens []string) (urlStr, outPath string)
 			}
 		}
 	}
+	if verb == "wget" && outPath == "" && dirPrefix != "" && urlStr != "" {
+		if u, err := url.Parse(urlStr); err == nil {
+			base := path.Base(u.Path)
+			if base != "" && base != "." && base != "/" {
+				outPath = path.Join(dirPrefix, base)
+			}
+		}
+	}
 	return urlStr, outPath
 }
 
-func curlFlagTakesArg(cluster string) bool {
-	if len(cluster) < 2 {
-		return false
-	}
-	last := cluster[len(cluster)-1]
-	switch last {
+func curlShortFlagTakesArg(ch byte) bool {
+	switch ch {
 	case 'H', 'd', 'u', 'A', 'e', 'x', 'w', 'm', 'T', 'F', 'b', 'c':
+		return true
+	}
+	return false
+}
+
+func wgetShortFlagTakesArg(ch byte) bool {
+	switch ch {
+	case 'o', 'a', 'U', 'T', 't', 'e':
+		return true
+	}
+	return false
+}
+
+func wgetLongFlagTakesArg(flag string) bool {
+	switch flag {
+	case "--header", "--user-agent", "--output-file", "--append-output", "--timeout", "--tries":
 		return true
 	}
 	return false
@@ -689,11 +819,17 @@ func curlLongFlagTakesArg(flag string) bool {
 func findOutputFlag(args []string) string {
 	for i := 0; i < len(args); i++ {
 		tok := args[i]
+		if tok == "--" {
+			break
+		}
 		if (tok == "-o" || tok == "--output") && i+1 < len(args) {
 			return args[i+1]
 		}
 		if strings.HasPrefix(tok, "--output=") {
 			return strings.TrimPrefix(tok, "--output=")
+		}
+		if strings.HasPrefix(tok, "-o") && len(tok) > 2 {
+			return tok[2:]
 		}
 	}
 	return ""
@@ -706,11 +842,24 @@ func extractPipelineOutputPath(stages []string) string {
 		if len(st) == 0 {
 			continue
 		}
-		if st[0] == "tee" {
+		switch st[0] {
+		case "gpg", "gpg2":
+			if p := findOutputFlag(st[1:]); p != "" && p != "-" && p != "/dev/null" {
+				return p
+			}
+		case "tee":
+			endOfFlags := false
 			for _, arg := range st[1:] {
-				if !strings.HasPrefix(arg, "-") {
-					return arg
+				if !endOfFlags {
+					if arg == "--" {
+						endOfFlags = true
+						continue
+					}
+					if strings.HasPrefix(arg, "-") {
+						continue
+					}
 				}
+				return arg
 			}
 		}
 		if redir != "" && redir != "/dev/null" {
@@ -740,6 +889,9 @@ func propagateCopiedKey(verb string, tokens []string, localFiles map[string][]st
 	src := cleanLocalPath(pos[len(pos)-2])
 	dst := cleanLocalPath(pos[len(pos)-1])
 	propagateKeyPath(src, dst, localFiles, ev)
+	if verb == "mv" && src != "" && dst != "" && src != dst {
+		delete(localFiles, src)
+	}
 }
 
 func propagateKeyPath(src, dst string, localFiles map[string][]string, ev *Evidence) {
@@ -852,11 +1004,26 @@ func splitBlankLineStanzas(text string) []string {
 	return stanzas
 }
 
+func isSignedByFingerprint(val string) bool {
+	trimmed := strings.TrimSpace(val)
+	if trimmed == "" || strings.HasPrefix(trimmed, "/") {
+		return false
+	}
+	return (len(trimmed) == 40 || len(trimmed) == 64) && isValidFingerprint(trimmed)
+}
+
+func cleanSignedByPath(val string) string {
+	if isSignedByFingerprint(val) {
+		return ""
+	}
+	return cleanLocalPath(val)
+}
+
 func extractDeb822SignedBy(stanza string) string {
 	for _, line := range strings.Split(stanza, "\n") {
 		if hasASCIIPrefixFold(strings.TrimSpace(line), "Signed-By:") {
 			_, val, _ := strings.Cut(line, ":")
-			return cleanLocalPath(val)
+			return cleanSignedByPath(val)
 		}
 	}
 	return ""
@@ -872,7 +1039,7 @@ func extractOneLineSignedBy(line string) string {
 	if len(m) < 2 {
 		return ""
 	}
-	return cleanLocalPath(m[1])
+	return cleanSignedByPath(m[1])
 }
 
 func stripCommandPrefix(tokens []string) []string {
@@ -1073,11 +1240,19 @@ func tokenizeShell(stage string) (tokens []string, redirOut string) {
 }
 
 func isSafeEvidenceURL(raw string) bool {
-	if raw == "" || hasControlChars(raw) || hasUnresolvedExpr(raw) || hasPlaceholder(raw) {
+	if raw == "" || hasControlChars(raw) || hasPlaceholder(raw) {
 		return false
 	}
 	u, err := url.Parse(raw)
 	if err != nil {
+		return false
+	}
+	// Reject unresolved template/shell syntax anywhere; allow '?' only as the URL query delimiter.
+	if strings.ContainsAny(raw, "$`<>{}*\\[]") ||
+		hasUnresolvedExpr(u.Hostname()) ||
+		hasUnresolvedExpr(u.Path) ||
+		hasUnresolvedExpr(u.RawQuery) ||
+		hasUnresolvedExpr(u.Fragment) {
 		return false
 	}
 	scheme := strings.ToLower(u.Scheme)
@@ -1085,73 +1260,18 @@ func isSafeEvidenceURL(raw string) bool {
 }
 
 func isRPMKeyURL(raw string) bool {
-	lower := strings.ToLower(raw)
-	return strings.Contains(lower, "/rpm/") || strings.Contains(lower, "repomd.xml") || strings.Contains(lower, "-rpm-")
-}
-
-func cloneWithoutScriptsAndStyles(doc *goquery.Document) *goquery.Document {
-	if doc == nil {
-		return nil
+	lowerPath := strings.ToLower(raw)
+	if u, err := url.Parse(raw); err == nil {
+		lowerPath = strings.ToLower(u.Path)
 	}
-	htmlStr, err := doc.Html()
-	if err != nil {
-		return doc
+	if strings.Contains(lowerPath, "/rpm/") ||
+		strings.Contains(lowerPath, "/rpms/") ||
+		strings.HasSuffix(lowerPath, ".rpm") ||
+		strings.Contains(lowerPath, "repomd.xml") {
+		return true
 	}
-	cloned, err := goquery.NewDocumentFromReader(strings.NewReader(htmlStr))
-	if err != nil {
-		return doc
-	}
-	cloned.Find("script, style").Remove()
-	return cloned
-}
-
-// ParseRepoPage extracts GPG key URLs and deb source lines from HTML
-func ParseRepoPage(html string) ([]string, []string) {
-	doc, err := goquery.NewDocumentFromReader(strings.NewReader(html))
-	if err != nil {
-		return []string{}, []string{}
-	}
-	doc.Find("script, style").Remove()
-
-	gpgURLs := findGPGKeys(doc)
-	debLines := FindDebLines(doc, false, nil)
-
-	return dedup(gpgURLs), dedup(debLines)
-}
-
-func findGPGKeys(doc *goquery.Document) []string {
-	var urls []string
-	clean := cloneWithoutScriptsAndStyles(doc)
-
-	// Prefer code/pre blocks while skipping RPM/yum/dnf/zypper/pacman-only blocks.
-	clean.Find("pre, code").Each(func(_ int, s *goquery.Selection) {
-		if goquery.NodeName(s) == "code" && s.ParentsFiltered("pre, code").Length() > 0 {
-			return
-		}
-		text := s.Text()
-		if isNonAPTBlock(text) {
-			return
-		}
-		for _, rawURL := range keyTokenRe.FindAllString(text, -1) {
-			u := strings.TrimRight(rawURL, ".,;:)|")
-			if keySuffixRe.MatchString(u) && isValidGPGURL(u) && !isRPMKeyURL(u) {
-				urls = append(urls, u)
-			}
-		}
-	})
-	if len(urls) > 0 {
-		return urls
-	}
-
-	text := clean.Text()
-	for _, rawURL := range keyTokenRe.FindAllString(text, -1) {
-		u := strings.TrimRight(rawURL, ".,;:)|")
-		if keySuffixRe.MatchString(u) && isValidGPGURL(u) && !isRPMKeyURL(u) {
-			urls = append(urls, u)
-		}
-	}
-
-	return urls
+	base := path.Base(lowerPath)
+	return strings.Contains(base, "rpm-gpg-key") || strings.Contains(base, "-rpm-pub.")
 }
 
 // isValidGPGURL filters out false positive GPG key URLs
@@ -1178,117 +1298,4 @@ func isValidGPGURL(url string) bool {
 	}
 
 	return true
-}
-
-// FindDebLines extracts local deb source lines from a goquery document.
-func FindDebLines(doc *goquery.Document, verbose bool, logger io.Writer) []string {
-	var lines []string
-	clean := cloneWithoutScriptsAndStyles(doc)
-
-	extractFrom := func(text string) {
-		if isNonAPTBlock(text) {
-			return
-		}
-		joined := continuationRe.ReplaceAllString(text, " ")
-		matches := debLineRe.FindAllString(joined, -1)
-		for _, match := range matches {
-			match = strings.TrimRight(match, `"';|`)
-			line := wsRe.ReplaceAllString(strings.TrimSpace(match), " ")
-			lines = append(lines, line)
-		}
-	}
-
-	// Look for deb lines in code blocks and pre tags first (most reliable)
-	clean.Find("code, pre").Each(func(i int, s *goquery.Selection) {
-		if goquery.NodeName(s) == "code" && s.ParentsFiltered("pre, code").Length() > 0 {
-			return
-		}
-		extractFrom(s.Text())
-	})
-
-	// If we found deb lines in code blocks, use those
-	if len(lines) > 0 {
-		return dedup(lines)
-	}
-
-	// Fall back to searching full text
-	extractFrom(clean.Text())
-
-	return dedup(lines)
-}
-
-// ListLinks extracts unique .list file URLs referenced in curl/wget commands, preserving document order.
-func ListLinks(text string) []string {
-	listURLRe := regexp.MustCompile(`(?:curl|wget)[^\n]*?(https?://[^\s'"]+\.list)`)
-	matches := listURLRe.FindAllStringSubmatch(text, -1)
-	var links []string
-	for _, match := range matches {
-		if len(match) > 1 {
-			links = append(links, match[1])
-		}
-	}
-	return dedup(links)
-}
-
-// FollowLists fetches each .list URL using fetch and returns unique deb source lines in order.
-func FollowLists(links []string, fetch func(string) ([]byte, error)) []string {
-	if fetch == nil {
-		return nil
-	}
-	var lines []string
-	listRe := regexp.MustCompile(`deb\s+(?:\[[^\]]+\]\s+)?https?://[^\s]+(?:\s+(?:\./|[a-zA-Z0-9][a-zA-Z0-9._-]*))+`)
-	wsRe := regexp.MustCompile(`\s+`)
-	for _, link := range links {
-		body, err := fetch(link)
-		if err != nil {
-			continue
-		}
-		for _, line := range listRe.FindAllString(string(body), -1) {
-			line = strings.TrimRight(line, `"';|`)
-			cleaned := wsRe.ReplaceAllString(strings.TrimSpace(line), " ")
-			lines = append(lines, cleaned)
-		}
-	}
-	return dedup(lines)
-}
-
-func dedup(s []string) []string {
-	seen := make(map[string]bool)
-	var result []string
-	for _, v := range s {
-		if !seen[v] {
-			seen[v] = true
-			result = append(result, v)
-		}
-	}
-	return result
-}
-
-// PPAInfo contains information about a Ubuntu PPA
-type PPAInfo struct {
-	Owner       string // PPA owner (e.g., "jlbarriere68")
-	Name        string // PPA name (e.g., "noson-app")
-	Fingerprint string // GPG key fingerprint
-}
-
-// FindPPAs extracts PPA references from HTML content
-func FindPPAs(html string) []string {
-	var ppas []string
-
-	// Match ppa:owner/name pattern
-	re := regexp.MustCompile(`ppa:([a-zA-Z0-9][a-zA-Z0-9._-]*)/([a-zA-Z0-9][a-zA-Z0-9._-]*)`)
-	matches := re.FindAllStringSubmatch(html, -1)
-
-	seen := make(map[string]bool)
-	for _, match := range matches {
-		if len(match) >= 3 {
-			ppa := fmt.Sprintf("ppa:%s/%s", match[1], match[2])
-			if !seen[ppa] {
-				ppas = append(ppas, ppa)
-				seen[ppa] = true
-			}
-		}
-	}
-
-	return ppas
 }

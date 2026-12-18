@@ -172,12 +172,52 @@ func TestAllowedSuites(t *testing.T) {
 	}
 }
 
-func TestFilterSourcesForSystem(t *testing.T) {
+func TestIsUbuntuLTS(t *testing.T) {
+	for _, codename := range []string{"noble", "Noble", "JAMMY"} {
+		if !IsUbuntuLTS(codename) {
+			t.Errorf("IsUbuntuLTS(%q) = false, want true", codename)
+		}
+	}
+	for _, codename := range []string{"questing", "Questing", "future", ""} {
+		if IsUbuntuLTS(codename) {
+			t.Errorf("IsUbuntuLTS(%q) = true, want false", codename)
+		}
+	}
+}
+
+func makeCandidatesFromLines(t *testing.T, lines []string, sys SystemInfo) []Candidate {
+	t.Helper()
+	var cands []Candidate
+	for _, line := range lines {
+		parsed, err := parseSources(line, sys)
+		if err != nil {
+			continue
+		}
+		for _, src := range parsed {
+			cands = append(cands, Candidate{
+				Page:   "https://example.com/docs",
+				KeyURL: "https://example.com/key.gpg",
+				Source: src,
+			})
+		}
+	}
+	return cands
+}
+
+func renderCandidateKeys(cands []Candidate) []string {
+	out := make([]string, len(cands))
+	for i, c := range cands {
+		out[i] = c.Source.URI + "|" + c.Source.Suite + "|[" + strings.Join(c.Source.Architectures, ",") + "]"
+	}
+	return out
+}
+
+func TestRankCandidates(t *testing.T) {
 	tests := []struct {
 		name     string
 		sources  []string
-		sysInfo  *SystemInfo
-		expected []string // Expected order (first is best match)
+		sysInfo  SystemInfo
+		expected []string
 	}{
 		{
 			name: "exact-codename-match",
@@ -186,15 +226,8 @@ func TestFilterSourcesForSystem(t *testing.T) {
 				"deb https://example.com jammy main",
 				"deb https://example.com bookworm main",
 			},
-			sysInfo: &SystemInfo{
-				OSName:       "ubuntu",
-				Codename:     "jammy",
-				Architecture: "amd64",
-			},
-			expected: []string{
-				"deb https://example.com jammy main",
-				// focal and bookworm are filtered out
-			},
+			sysInfo:  SystemInfo{OSName: "ubuntu", Codename: "jammy", Architecture: "amd64"},
+			expected: []string{"https://example.com|jammy|[]"},
 		},
 		{
 			name: "architecture-filtering",
@@ -203,14 +236,10 @@ func TestFilterSourcesForSystem(t *testing.T) {
 				"deb [arch=amd64] https://example.com jammy main",
 				"deb https://example.com jammy main",
 			},
-			sysInfo: &SystemInfo{
-				OSName:       "ubuntu",
-				Codename:     "jammy",
-				Architecture: "amd64",
-			},
+			sysInfo: SystemInfo{OSName: "ubuntu", Codename: "jammy", Architecture: "amd64"},
 			expected: []string{
-				"deb [arch=amd64] https://example.com jammy main",
-				"deb https://example.com jammy main",
+				"https://example.com|jammy|[amd64]",
+				"https://example.com|jammy|[]",
 			},
 		},
 		{
@@ -219,14 +248,8 @@ func TestFilterSourcesForSystem(t *testing.T) {
 				"deb [arch=$(dpkg --print-architecture)] https://example.com jammy main",
 				"deb https://example.com jammy main",
 			},
-			sysInfo: &SystemInfo{
-				OSName:       "ubuntu",
-				Codename:     "jammy",
-				Architecture: "amd64",
-			},
-			expected: []string{
-				"deb https://example.com jammy main",
-			},
+			sysInfo:  SystemInfo{OSName: "ubuntu", Codename: "jammy", Architecture: "amd64"},
+			expected: []string{"https://example.com|jammy|[]"},
 		},
 		{
 			name: "exact-architecture-token-matching",
@@ -236,14 +259,10 @@ func TestFilterSourcesForSystem(t *testing.T) {
 				"deb https://example.com jammy main",
 				"deb [arch=amd64,arm64] https://example.com jammy main",
 			},
-			sysInfo: &SystemInfo{
-				OSName:       "ubuntu",
-				Codename:     "jammy",
-				Architecture: "amd64",
-			},
+			sysInfo: SystemInfo{OSName: "ubuntu", Codename: "jammy", Architecture: "amd64"},
 			expected: []string{
-				"deb [arch=amd64,arm64] https://example.com jammy main",
-				"deb https://example.com jammy main",
+				"https://example.com|jammy|[]",
+				"https://example.com|jammy|[amd64,arm64]",
 			},
 		},
 		{
@@ -254,14 +273,8 @@ func TestFilterSourcesForSystem(t *testing.T) {
 				"deb https://example.com unstable main",
 				"deb https://example.com sid main",
 			},
-			sysInfo: &SystemInfo{
-				OSName:       "debian",
-				Codename:     "stable",
-				Architecture: "amd64",
-			},
-			expected: []string{
-				"deb https://example.com stable main",
-			},
+			sysInfo:  SystemInfo{OSName: "debian", Codename: "stable", Architecture: "amd64"},
+			expected: []string{"https://example.com|stable|[]"},
 		},
 		{
 			name: "debian-testing-retains-testing-and-generic-only",
@@ -271,28 +284,20 @@ func TestFilterSourcesForSystem(t *testing.T) {
 				"deb https://example.com stable main",
 				"deb https://example.com testing main",
 			},
-			sysInfo: &SystemInfo{
-				OSName:       "debian",
-				Codename:     "testing",
-				Architecture: "amd64",
-			},
+			sysInfo: SystemInfo{OSName: "debian", Codename: "testing", Architecture: "amd64"},
 			expected: []string{
-				"deb https://example.com testing main",
-				"deb https://example.com stable main",
+				"https://example.com|testing|[]",
+				"https://example.com|stable|[]",
 			},
 		},
 		{
 			name: "os-name-vs-other-os",
 			sources: []string{
-				"deb https://example.com bookworm main", // debian
-				"deb https://example.com jammy main",    // ubuntu
-				"deb https://example.com focal main",    // ubuntu
+				"deb https://example.com bookworm main",
+				"deb https://example.com jammy main",
+				"deb https://example.com focal main",
 			},
-			sysInfo: &SystemInfo{
-				OSName:       "ubuntu",
-				Codename:     "noble",
-				Architecture: "amd64",
-			},
+			sysInfo:  SystemInfo{OSName: "ubuntu", Codename: "noble", Architecture: "amd64"},
 			expected: []string{},
 		},
 		{
@@ -307,15 +312,11 @@ func TestFilterSourcesForSystem(t *testing.T) {
 				"deb https://example.com any main",
 				"deb https://example.com bookworm main",
 			},
-			sysInfo: &SystemInfo{
-				OSName:       "debian",
-				Codename:     "bookworm",
-				Architecture: "amd64",
-			},
+			sysInfo: SystemInfo{OSName: "debian", Codename: "bookworm", Architecture: "amd64"},
 			expected: []string{
-				"deb https://example.com bookworm main",
-				"deb https://example.com stable main",
-				"deb https://example.com any main",
+				"https://example.com|bookworm|[]",
+				"https://example.com|stable|[]",
+				"https://example.com|any|[]",
 			},
 		},
 		{
@@ -327,14 +328,8 @@ func TestFilterSourcesForSystem(t *testing.T) {
 				"deb https://ppa.launchpadcontent.net/owner/repo/ubuntu stable main",
 				"deb http://ppa.launchpad.net/owner/repo/ubuntu jammy main",
 			},
-			sysInfo: &SystemInfo{
-				OSName:       "debian",
-				Codename:     "bookworm",
-				Architecture: "amd64",
-			},
-			expected: []string{
-				"deb http://ppa.launchpad.net/owner/repo/ubuntu jammy main",
-			},
+			sysInfo:  SystemInfo{OSName: "debian", Codename: "bookworm", Architecture: "amd64"},
+			expected: []string{"http://ppa.launchpad.net/owner/repo/ubuntu|jammy|[]"},
 		},
 		{
 			name: "ubuntu-questing-ppa-allows-questing-then-noble",
@@ -343,14 +338,10 @@ func TestFilterSourcesForSystem(t *testing.T) {
 				"deb https://ppa.launchpadcontent.net/owner/repo/ubuntu jammy main",
 				"deb https://ppa.launchpadcontent.net/owner/repo/ubuntu questing main",
 			},
-			sysInfo: &SystemInfo{
-				OSName:       "ubuntu",
-				Codename:     "questing",
-				Architecture: "arm64",
-			},
+			sysInfo: SystemInfo{OSName: "ubuntu", Codename: "questing", Architecture: "arm64"},
 			expected: []string{
-				"deb https://ppa.launchpadcontent.net/owner/repo/ubuntu questing main",
-				"deb https://ppa.launchpadcontent.net/owner/repo/ubuntu noble main",
+				"https://ppa.launchpadcontent.net/owner/repo/ubuntu|questing|[]",
+				"https://ppa.launchpadcontent.net/owner/repo/ubuntu|noble|[]",
 			},
 		},
 		{
@@ -360,13 +351,21 @@ func TestFilterSourcesForSystem(t *testing.T) {
 				"deb https://example.com/ppa.launchpad.net/owner/repo/ubuntu noble main",
 				"deb https://example.com questing main",
 			},
-			sysInfo: &SystemInfo{
-				OSName:       "ubuntu",
-				Codename:     "questing",
-				Architecture: "arm64",
-			},
-			expected: []string{
+			sysInfo:  SystemInfo{OSName: "ubuntu", Codename: "questing", Architecture: "arm64"},
+			expected: []string{"https://example.com|questing|[]"},
+		},
+		{
+			name: "labeled-fallback-ranked-after-generic",
+			sources: []string{
+				"deb https://ppa.launchpadcontent.net/owner/repo/ubuntu noble main",
+				"deb https://example.com stable main",
 				"deb https://example.com questing main",
+			},
+			sysInfo: SystemInfo{OSName: "ubuntu", Codename: "questing", Architecture: "amd64"},
+			expected: []string{
+				"https://example.com|questing|[]",
+				"https://example.com|stable|[]",
+				"https://ppa.launchpadcontent.net/owner/repo/ubuntu|noble|[]",
 			},
 		},
 		{
@@ -378,14 +377,10 @@ func TestFilterSourcesForSystem(t *testing.T) {
 				"deb https://example.com zena main",
 				"deb https://example.com stable main",
 			},
-			sysInfo: &SystemInfo{
-				OSName:       "linuxmint",
-				Codename:     "zena",
-				Architecture: "amd64",
-			},
+			sysInfo: SystemInfo{OSName: "linuxmint", Codename: "zena", Architecture: "amd64"},
 			expected: []string{
-				"deb https://example.com zena main",
-				"deb https://example.com stable main",
+				"https://example.com|zena|[]",
+				"https://example.com|stable|[]",
 			},
 		},
 		{
@@ -394,192 +389,258 @@ func TestFilterSourcesForSystem(t *testing.T) {
 				"deb https://example.com any main",
 				"deb https://example.com jammy main",
 			},
-			sysInfo: &SystemInfo{
-				OSName:       "ubuntu",
-				Codename:     "jammy",
-				Architecture: "amd64",
-			},
+			sysInfo: SystemInfo{OSName: "ubuntu", Codename: "jammy", Architecture: "amd64"},
 			expected: []string{
+				"https://example.com|jammy|[]",
+				"https://example.com|any|[]",
+			},
+		},
+		{
+			name: "flat-stable-allowed-unknown-flat-rejected",
+			sources: []string{
+				"deb https://example.com/ubuntu/focal/ ./",
+				"deb https://repo.test/ ./",
+				"deb https://example.com/repo/ apt/focal/",
+				"deb https://example.com/repo/ apt/stable/",
+				"deb https://example.com/repo/ /",
+			},
+			sysInfo: SystemInfo{OSName: "ubuntu", Codename: "noble", Architecture: "amd64"},
+			expected: []string{
+				"https://repo.test/|./|[]",
+				"https://example.com/repo/|apt/stable/|[]",
+				"https://example.com/repo/|/|[]",
+			},
+		},
+		{
+			name: "generic-suite-with-mismatched-path-codename-rejected",
+			sources: []string{
+				"deb https://example.com/ubuntu/focal stable main",
+				"deb https://example.com/ubuntu/focal any main",
+				"deb https://example.com/ubuntu/focal ubuntu main",
+				"deb https://example.com/ubuntu/noble stable main",
+			},
+			sysInfo:  SystemInfo{OSName: "ubuntu", Codename: "noble", Architecture: "amd64"},
+			expected: []string{"https://example.com/ubuntu/noble|stable|[]"},
+		},
+		{
+			name: "trust-override-rejected",
+			sources: []string{
+				"deb [trusted=yes] https://example.com jammy main",
 				"deb https://example.com jammy main",
-				"deb https://example.com any main",
+			},
+			sysInfo:  SystemInfo{OSName: "ubuntu", Codename: "jammy", Architecture: "amd64"},
+			expected: []string{"https://example.com|jammy|[]"},
+		},
+		{
+			name: "encounter-order-breaks-ties",
+			sources: []string{
+				"deb https://first-generic.test any main",
+				"deb https://second-generic.test stable main",
+				"deb https://first-native.test jammy main",
+				"deb https://second-native.test jammy main",
+			},
+			sysInfo: SystemInfo{OSName: "ubuntu", Codename: "jammy", Architecture: "amd64"},
+			expected: []string{
+				"https://first-native.test|jammy|[]",
+				"https://second-native.test|jammy|[]",
+				"https://first-generic.test|any|[]",
+				"https://second-generic.test|stable|[]",
 			},
 		},
 	}
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			result := FilterSourcesForSystem(tc.sources, tc.sysInfo)
-
-			if !slices.Equal(result, tc.expected) {
-				t.Errorf("got %v, want %v", result, tc.expected)
+			cands := makeCandidatesFromLines(t, tc.sources, tc.sysInfo)
+			ranked, _ := rankCandidates(cands, tc.sysInfo, nil)
+			got := renderCandidateKeys(ranked)
+			if !slices.Equal(got, tc.expected) {
+				t.Errorf("got %v, want %v", got, tc.expected)
+			}
+			if tc.name == "labeled-fallback-ranked-after-generic" && len(ranked) == 3 && ranked[2].Fallback == "" {
+				t.Errorf("expected fallback label on %+v", ranked[2])
 			}
 		})
 	}
 }
 
-func TestScoreSource(t *testing.T) {
-	sysInfo := &SystemInfo{
-		OSName:       "ubuntu",
-		Codename:     "jammy",
-		Architecture: "amd64",
-	}
+func TestClassifyCandidate(t *testing.T) {
+	sysInfo := SystemInfo{OSName: "ubuntu", Codename: "jammy", Architecture: "amd64"}
 
 	tests := []struct {
-		name   string
-		source string
-		want   string // "positive", "negative", or "zero"
+		name     string
+		cand     Candidate
+		wantOK   bool
+		wantTier int
 	}{
 		{
-			name:   "exact-match",
-			source: "deb [arch=amd64] https://example.com jammy main",
-			want:   "positive",
+			name: "exact-match",
+			cand: Candidate{
+				KeyURL: "https://example.com/key.gpg",
+				Source: Source{URI: "https://example.com", Suite: "jammy", Components: []string{"main"}, Architectures: []string{"amd64"}},
+			},
+			wantOK:   true,
+			wantTier: rankNative,
 		},
 		{
-			name:   "wrong-architecture",
-			source: "deb [arch=arm64] https://example.com jammy main",
-			want:   "negative",
+			name: "wrong-architecture",
+			cand: Candidate{
+				KeyURL: "https://example.com/key.gpg",
+				Source: Source{URI: "https://example.com", Suite: "jammy", Components: []string{"main"}, Architectures: []string{"arm64"}},
+			},
+			wantOK: false,
 		},
 		{
-			name:   "wrong-os",
-			source: "deb https://example.com bookworm main",
-			want:   "negative",
+			name: "wrong-os",
+			cand: Candidate{
+				KeyURL: "https://example.com/key.gpg",
+				Source: Source{URI: "https://example.com", Suite: "bookworm", Components: []string{"main"}},
+			},
+			wantOK: false,
 		},
 		{
-			name:   "same-os-different-version",
-			source: "deb https://example.com focal main",
-			want:   "negative",
+			name: "same-os-different-version",
+			cand: Candidate{
+				KeyURL: "https://example.com/key.gpg",
+				Source: Source{URI: "https://example.com", Suite: "focal", Components: []string{"main"}},
+			},
+			wantOK: false,
 		},
 		{
-			name:   "invalid-source",
-			source: "invalid line",
-			want:   "negative",
+			name: "invalid-source",
+			cand: Candidate{
+				KeyURL: "https://example.com/key.gpg",
+				Source: Source{URI: "ftp://example.com", Suite: "jammy", Components: []string{"main"}},
+			},
+			wantOK: false,
 		},
 		{
-			name:   "trust-override-rejected",
-			source: "deb [trusted=yes] https://example.com jammy main",
-			want:   "negative",
+			name: "placeholder-rejected",
+			cand: Candidate{
+				KeyURL: "https://example.com/key.gpg",
+				Source: Source{URI: "https://example.com", Suite: "YOUR_UBUNTU_VERSION_HERE", Components: []string{"main"}},
+			},
+			wantOK: false,
 		},
 		{
-			name:   "placeholder-rejected",
-			source: "deb https://example.com YOUR_UBUNTU_VERSION_HERE main",
-			want:   "negative",
+			name: "incompatible-labeled-fallback-rejected",
+			cand: Candidate{
+				KeyURL:   "https://keyserver.ubuntu.com/pks/lookup?op=get&search=0x" + strings.Repeat("A", 40),
+				Fallback: "LTS fallback from questing to noble",
+				Source:   Source{URI: "https://ppa.launchpadcontent.net/o/r/ubuntu", Suite: "noble", Components: []string{"main"}},
+			},
+			wantOK: false, // noble is not allowed on jammy
+		},
+		{
+			name: "compound-app-name-with-next-not-prerelease",
+			cand: Candidate{
+				KeyURL: "https://example.com/my-next-app/key.gpg",
+				Source: Source{URI: "https://example.com/my-next-app/apt", Suite: "jammy", Components: []string{"main"}},
+			},
+			wantOK:   true,
+			wantTier: rankNative,
+		},
+		{
+			name: "standalone-next-segment-rejected-as-prerelease",
+			cand: Candidate{
+				KeyURL: "https://example.com/next/key.gpg",
+				Source: Source{URI: "https://example.com/next/apt", Suite: "jammy", Components: []string{"main"}},
+			},
+			wantOK: false,
+		},
+		{
+			name: "next-suffix-rejected-as-prerelease",
+			cand: Candidate{
+				KeyURL: "https://example.com/app-next/key.gpg",
+				Source: Source{URI: "https://example.com/app-next/apt", Suite: "jammy", Components: []string{"main"}},
+			},
+			wantOK: false,
+		},
+		{
+			name: "pre-release-rejected",
+			cand: Candidate{
+				KeyURL: "https://example.com/key.gpg",
+				Source: Source{URI: "https://example.com/pre-release/apt", Suite: "jammy", Components: []string{"main"}},
+			},
+			wantOK: false,
+		},
+		{
+			name: "app-underscore-pre-release-rejected",
+			cand: Candidate{
+				KeyURL: "https://example.com/key.gpg",
+				Source: Source{URI: "https://example.com/app_pre-release/apt", Suite: "jammy", Components: []string{"main"}},
+			},
+			wantOK: false,
+		},
+		{
+			name: "unhyphenated-prerelease-rejected",
+			cand: Candidate{
+				KeyURL: "https://example.com/key.gpg",
+				Source: Source{URI: "https://example.com/prerelease/apt", Suite: "jammy", Components: []string{"main"}},
+			},
+			wantOK: false,
+		},
+		{
+			name: "staging-channel-rejected",
+			cand: Candidate{
+				KeyURL: "https://example.com/key.gpg",
+				Source: Source{URI: "https://example.com/staging/apt", Suite: "jammy", Components: []string{"main"}},
+			},
+			wantOK: false,
+		},
+		{
+			name: "mainline-channel-rejected",
+			cand: Candidate{
+				KeyURL: "https://nginx.org/packages/mainline/ubuntu",
+				Source: Source{URI: "https://nginx.org/packages/mainline/ubuntu", Suite: "jammy", Components: []string{"nginx"}},
+			},
+			wantOK: false,
+		},
+		{
+			name: "prerelease-rejected-by-default",
+			cand: Candidate{
+				KeyURL: "https://apt.grafana.com/gpg.key",
+				Source: Source{URI: "https://apt.grafana.com", Suite: "beta", Components: []string{"main"}},
+			},
+			wantOK: false,
+		},
+		{
+			name: "flat-matching-codename-allowed",
+			cand: Candidate{
+				KeyURL: "https://example.com/key.gpg",
+				Source: Source{URI: "https://example.com/ubuntu/jammy/", Suite: "./"},
+			},
+			wantOK:   true,
+			wantTier: rankGeneric,
+		},
+		{
+			name: "flat-mismatched-codename-rejected",
+			cand: Candidate{
+				KeyURL: "https://example.com/key.gpg",
+				Source: Source{URI: "https://example.com/ubuntu/focal/", Suite: "./"},
+			},
+			wantOK: false,
+		},
+		{
+			name: "inkscape-dev-owner-not-prerelease",
+			cand: Candidate{
+				KeyURL: "https://keyserver.ubuntu.com/pks/lookup?op=get&search=0x" + strings.Repeat("A", 40),
+				Source: Source{URI: "https://ppa.launchpadcontent.net/inkscape.dev/stable/ubuntu", Suite: "jammy", Components: []string{"main"}},
+			},
+			wantOK:   true,
+			wantTier: rankNative,
 		},
 	}
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			score := scoreSource(tc.source, sysInfo)
-			switch tc.want {
-			case "positive":
-				if score <= 0 {
-					t.Errorf("Expected positive score, got %d", score)
-				}
-			case "negative":
-				if score >= 0 {
-					t.Errorf("Expected negative score, got %d", score)
-				}
-			case "zero":
-				if score != 0 {
-					t.Errorf("Expected zero score, got %d", score)
-				}
+			tier, _, ok, reason := classifyCandidate(tc.cand, sysInfo, nil)
+			if ok != tc.wantOK {
+				t.Fatalf("ok = %v (reason=%q), want %v", ok, reason, tc.wantOK)
+			}
+			if ok && tier != tc.wantTier {
+				t.Fatalf("tier = %d, want %d", tier, tc.wantTier)
 			}
 		})
-	}
-}
-
-func TestMatchKeysToSourcesWithSystem(t *testing.T) {
-	tests := []struct {
-		name      string
-		gpgURLs   []string
-		debLines  []string
-		sysInfo   *SystemInfo
-		wantFirst string // Expected first match debLine
-		wantErr   bool
-	}{
-		{
-			name: "prefer-matching-codename",
-			gpgURLs: []string{
-				"https://pkgs.example.com/gpg.key",
-			},
-			debLines: []string{
-				"deb https://pkgs.example.com focal main",
-				"deb https://pkgs.example.com jammy main",
-			},
-			sysInfo: &SystemInfo{
-				OSName:       "ubuntu",
-				Codename:     "jammy",
-				Architecture: "amd64",
-			},
-			wantFirst: "deb https://pkgs.example.com jammy main",
-			wantErr:   false,
-		},
-		{
-			name: "filter-wrong-architecture",
-			gpgURLs: []string{
-				"https://pkgs.example.com/gpg.key",
-			},
-			debLines: []string{
-				"deb [arch=arm64] https://pkgs.example.com jammy main",
-				"deb [arch=amd64] https://pkgs.example.com jammy main",
-			},
-			sysInfo: &SystemInfo{
-				OSName:       "ubuntu",
-				Codename:     "jammy",
-				Architecture: "amd64",
-			},
-			wantFirst: "deb [arch=amd64] https://pkgs.example.com jammy main",
-			wantErr:   false,
-		},
-		{
-			name: "no-system-info-uses-first",
-			gpgURLs: []string{
-				"https://pkgs.example.com/gpg.key",
-			},
-			debLines: []string{
-				"deb https://pkgs.example.com focal main",
-				"deb https://pkgs.example.com jammy main",
-			},
-			sysInfo:   nil,
-			wantFirst: "deb https://pkgs.example.com focal main",
-			wantErr:   false,
-		},
-	}
-
-	for _, tc := range tests {
-		t.Run(tc.name, func(t *testing.T) {
-			matches, err := MatchKeysToSourcesWithSystem(tc.gpgURLs, tc.debLines, tc.sysInfo)
-
-			if tc.wantErr {
-				if err == nil {
-					t.Error("Expected error, got nil")
-				}
-				return
-			}
-
-			if err != nil {
-				t.Fatalf("Unexpected error: %v", err)
-			}
-
-			if len(matches) == 0 {
-				t.Fatal("Expected at least one match, got none")
-			}
-
-			if matches[0].DebLine != tc.wantFirst {
-				t.Errorf("Expected first match to be %q, got %q", tc.wantFirst, matches[0].DebLine)
-			}
-		})
-	}
-}
-
-func TestIsUbuntuLTS(t *testing.T) {
-	for _, codename := range []string{"noble", "Noble", "JAMMY"} {
-		if !IsUbuntuLTS(codename) {
-			t.Errorf("IsUbuntuLTS(%q) = false, want true", codename)
-		}
-	}
-	for _, codename := range []string{"questing", "Questing", "future", ""} {
-		if IsUbuntuLTS(codename) {
-			t.Errorf("IsUbuntuLTS(%q) = true, want false", codename)
-		}
 	}
 }

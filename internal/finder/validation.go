@@ -8,7 +8,6 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
-	"sort"
 	"strings"
 )
 
@@ -62,6 +61,9 @@ func matchSourceKey(src Source, keys []string, group Evidence) (string, bool) {
 		signedBy = group.sourceKeys[sourceIdentity(src)]
 	}
 	candidateKeys := keys
+	if signedBy == ambiguousSignedBy {
+		return "", false
+	}
 	if signedBy != "" {
 		target := path.Clean(signedBy)
 		var exact []string
@@ -195,221 +197,300 @@ func pathContainsSuiteToken(keyPath, suite string) bool {
 	return slices.Contains(parts, strings.ToLower(suite))
 }
 
-// Match represents a paired GPG key and deb source line
-type Match struct {
-	GPGURL  string
-	DebLine string
+const (
+	rankNative = iota
+	rankGeneric
+	rankFallback
+)
+
+var prereleaseChannelTokens = map[string]bool{
+	"alpha":        true,
+	"beta":         true,
+	"canary":       true,
+	"candidate":    true,
+	"daily":        true,
+	"dev":          true,
+	"devel":        true,
+	"edge":         true,
+	"experimental": true,
+	"insider":      true,
+	"insiders":     true,
+	"mainline":     true,
+	"next":         true,
+	"nightly":      true,
+	"pre-release":  true,
+	"prerelease":   true,
+	"preview":      true,
+	"rc":           true,
+	"snapshot":     true,
+	"staging":      true,
+	"testing":      true,
+	"unstable":     true,
 }
 
-// MatchKeysToSources pairs GPG keys with deb sources by domain matching
-func MatchKeysToSources(gpgURLs, debLines []string) ([]Match, error) {
-	return MatchKeysToSourcesWithSystem(gpgURLs, debLines, nil)
+type rejectedCandidate struct {
+	Candidate Candidate
+	Reason    string
 }
 
-// MatchKeysToSourcesWithSystem pairs GPG keys with deb sources, preferring sources that match the system
-func MatchKeysToSourcesWithSystem(gpgURLs, debLines []string, sysInfo *SystemInfo) ([]Match, error) {
-	if len(gpgURLs) == 0 || len(debLines) == 0 {
-		return nil, fmt.Errorf("no keys or sources found")
+func prereleaseTokensFromSegment(seg string, add func(string)) {
+	lower := strings.ToLower(strings.TrimSpace(seg))
+	if lower == "" {
+		return
 	}
-
-	// Filter and rank sources by system match if system info provided
-	if sysInfo != nil {
-		debLines = FilterSourcesForSystem(debLines, sysInfo)
-	}
-
-	// Simple case: exactly one of each
-	if len(gpgURLs) == 1 && len(debLines) == 1 {
-		return []Match{{GPGURL: gpgURLs[0], DebLine: debLines[0]}}, nil
-	}
-
-	// Special handling for PPAs: keys from keyserver.ubuntu.com match sources from ppa.launchpad.net
-	// PPAs are added in pairs, so we can match by index
-	var matches []Match
-	ppaKeyIndices := []int{}
-	ppaSourceIndices := []int{}
-
-	for i, gpgURL := range gpgURLs {
-		if strings.Contains(gpgURL, "keyserver.ubuntu.com") {
-			ppaKeyIndices = append(ppaKeyIndices, i)
+	for _, piece := range strings.Split(lower, "_") {
+		if piece == "pre-release" || strings.Contains(piece, "-pre-release-") ||
+			strings.HasPrefix(piece, "pre-release-") || strings.HasSuffix(piece, "-pre-release") {
+			add("pre-release")
+			break
 		}
 	}
-
-	for i, debLine := range debLines {
-		if strings.Contains(debLine, "ppa.launchpad.net") {
-			ppaSourceIndices = append(ppaSourceIndices, i)
-		}
-	}
-
-	// Match PPAs by index (they're added in pairs)
-	minPPA := len(ppaKeyIndices)
-	if len(ppaSourceIndices) < minPPA {
-		minPPA = len(ppaSourceIndices)
-	}
-
-	for i := 0; i < minPPA; i++ {
-		matches = append(matches, Match{
-			GPGURL:  gpgURLs[ppaKeyIndices[i]],
-			DebLine: debLines[ppaSourceIndices[i]],
-		})
-	}
-
-	// If we matched all keys and sources with PPAs, return
-	if len(matches) == len(gpgURLs) && len(matches) == len(debLines) {
-		return matches, nil
-	}
-
-	// For mixed cases, filter out already-matched PPAs and continue with domain matching
-	remainingKeys := []string{}
-	remainingSources := []string{}
-	matchedKeyIndices := make(map[int]bool)
-	matchedSourceIndices := make(map[int]bool)
-
-	for _, idx := range ppaKeyIndices[:minPPA] {
-		matchedKeyIndices[idx] = true
-	}
-	for _, idx := range ppaSourceIndices[:minPPA] {
-		matchedSourceIndices[idx] = true
-	}
-
-	for i, key := range gpgURLs {
-		if !matchedKeyIndices[i] {
-			remainingKeys = append(remainingKeys, key)
-		}
-	}
-
-	for i, source := range debLines {
-		if !matchedSourceIndices[i] {
-			remainingSources = append(remainingSources, source)
-		}
-	}
-
-	// If no remaining keys/sources, we're done
-	if len(remainingKeys) == 0 || len(remainingSources) == 0 {
-		if len(matches) > 0 {
-			return matches, nil
-		}
-		return nil, fmt.Errorf("no matching keys and sources found")
-	}
-
-	// Continue with domain-based matching for non-PPA keys/sources
-	gpgURLs = remainingKeys
-	debLines = remainingSources
-
-	// Build domain map for sources (allow multiple sources per domain)
-	sourcesByDomain := make(map[string][]string)
-	for _, deb := range debLines {
-		debURL, _, _, err := parseDebLine(deb)
-		if err != nil {
-			continue
-		}
-		u, err := url.Parse(debURL)
-		if err != nil {
-			continue
-		}
-		domain := u.Host
-		sourcesByDomain[domain] = append(sourcesByDomain[domain], deb)
-	}
-
-	// Build domain map for keys
-	keysByDomain := make(map[string][]string)
-	for _, gpgURL := range gpgURLs {
-		u, err := url.Parse(gpgURL)
-		if err != nil {
-			continue
-		}
-		domain := u.Host
-		keysByDomain[domain] = append(keysByDomain[domain], gpgURL)
-	}
-
-	// Add domain-based matches to existing PPA matches
-	for domain, sources := range sourcesByDomain {
-		keys := keysByDomain[domain]
-		if len(keys) == 0 {
-			return nil, fmt.Errorf("no key found for domain %s", domain)
-		}
-
-		// If multiple keys but one source, that's ambiguous
-		if len(keys) > 1 && len(sources) == 1 {
-			return nil, fmt.Errorf("ambiguous: multiple keys for domain %s", domain)
-		}
-
-		// If one key and any number of sources, use the same key for all
-		if len(keys) == 1 {
-			for _, source := range sources {
-				matches = append(matches, Match{
-					GPGURL:  keys[0],
-					DebLine: source,
-				})
-			}
-			continue
-		}
-
-		// If multiple keys and multiple sources, try path-based matching
-		if len(keys) > 1 && len(sources) > 1 {
-			pathMatches, err := matchByPath(keys, sources)
-			if err != nil {
-				return nil, fmt.Errorf("ambiguous: multiple keys and sources for domain %s: %w", domain, err)
-			}
-			matches = append(matches, pathMatches...)
-		}
-	}
-
-	if len(matches) == 0 {
-		return nil, fmt.Errorf("could not match keys to sources")
-	}
-
-	// Sort for deterministic output
-	sort.Slice(matches, func(i, j int) bool {
-		return matches[i].GPGURL < matches[j].GPGURL
+	parts := strings.FieldsFunc(lower, func(r rune) bool {
+		return r == '-' || r == '_'
 	})
-
-	return matches, nil
-}
-
-// matchByPath attempts to match keys to sources by finding common keywords in paths
-func matchByPath(keys, sources []string) ([]Match, error) {
-	var matches []Match
-	matched := make(map[string]bool)
-
-	for _, key := range keys {
-		// Extract path components from key URL
-		keyURL, err := url.Parse(key)
-		if err != nil {
+	for i, tok := range parts {
+		if tok == "" {
 			continue
 		}
-		keyPath := keyURL.Path
-
-		// Try to find a matching source
-		for _, source := range sources {
-			if matched[source] {
-				continue
+		if tok == "next" {
+			// Match standalone "next" or trailing "-next"/"_next" suffix, not compound names like "my-next-app".
+			if len(parts) == 1 || i == len(parts)-1 {
+				add(tok)
 			}
+			continue
+		}
+		if prereleaseChannelTokens[tok] {
+			add(tok)
+		}
+	}
+}
 
-			// Extract distribution from deb line
-			_, dist, _, err := parseDebLine(source)
-			if err != nil {
-				continue
-			}
+func prereleaseTokensFromHost(hostname string, add func(string)) {
+	host := strings.TrimSuffix(strings.ToLower(strings.TrimSpace(hostname)), ".")
+	if host == "" {
+		return
+	}
+	labels := strings.Split(host, ".")
+	// Exclude the final TLD label so domains like example.dev do not match "dev".
+	if len(labels) > 1 {
+		labels = labels[:len(labels)-1]
+	}
+	for _, label := range labels {
+		prereleaseTokensFromSegment(label, add)
+	}
+}
 
-			// Check if the distribution name appears in the key path
-			// e.g., "jammy" in "stable/ubuntu/jammy.noarmor.gpg"
-			if regexp.MustCompile(`\b` + regexp.QuoteMeta(dist) + `\b`).MatchString(keyPath) {
-				matches = append(matches, Match{
-					GPGURL:  key,
-					DebLine: source,
-				})
-				matched[source] = true
-				break
+func prereleaseTokensFromPath(p string, add func(string)) {
+	for _, seg := range strings.FieldsFunc(strings.ToLower(p), func(r rune) bool {
+		return r == '/' || r == ':'
+	}) {
+		prereleaseTokensFromSegment(seg, add)
+	}
+}
+
+func prereleaseTokensFromURL(rawURL string) map[string]bool {
+	u, err := url.Parse(strings.TrimSpace(rawURL))
+	if err != nil {
+		return nil
+	}
+	var allowed map[string]bool
+	add := func(tok string) {
+		if prereleaseChannelTokens[tok] {
+			if allowed == nil {
+				allowed = make(map[string]bool)
 			}
+			allowed[tok] = true
+		}
+	}
+	prereleaseTokensFromHost(u.Hostname(), add)
+	prereleaseTokensFromPath(u.Path, add)
+	return allowed
+}
+
+func pathChannelTokens(p string) []string {
+	var tokens []string
+	for _, tok := range strings.FieldsFunc(strings.ToLower(p), func(r rune) bool {
+		return r == '/' || r == '-' || r == '_' || r == ':'
+	}) {
+		if tok != "" {
+			tokens = append(tokens, tok)
+		}
+	}
+	return tokens
+}
+
+func candidatePrereleaseTokens(c Candidate, sys SystemInfo) []string {
+	var found []string
+	add := func(tok string) {
+		if prereleaseChannelTokens[tok] && !slices.Contains(found, tok) {
+			found = append(found, tok)
+		}
+	}
+	if u, err := url.Parse(c.Source.URI); err == nil {
+		prereleaseTokensFromHost(u.Hostname(), add)
+		prereleaseTokensFromPath(u.Path, add)
+	}
+	if c.Source.Suite != "" && !strings.EqualFold(c.Source.Suite, sys.Codename) {
+		prereleaseTokensFromPath(c.Source.Suite, add)
+	}
+	for _, comp := range c.Source.Components {
+		prereleaseTokensFromPath(comp, add)
+	}
+	return found
+}
+
+func isGenericFlatSuite(dist string, allowedPrerelease map[string]bool) bool {
+	trimmed := strings.Trim(dist, "/")
+	if trimmed == "" || trimmed == "." {
+		return true
+	}
+	parts := strings.Split(trimmed, "/")
+	last := parts[len(parts)-1]
+	return last == "stable" || last == "any" || allowedPrerelease[last]
+}
+
+func isKnownReleaseCodename(tok string) bool {
+	tok = strings.ToLower(tok)
+	if IsUbuntuLTS(tok) || GetNearestPastLTS(tok) != "" {
+		return true
+	}
+	if _, ok := debianToUbuntu[tok]; ok {
+		return true
+	}
+	switch tok {
+	case "wheezy", "jessie", "forky", "duke", "sid":
+		return true
+	}
+	return false
+}
+
+func hasIncompatiblePathCodename(rawURI string, allowed []string) bool {
+	u, err := url.Parse(rawURI)
+	if err != nil {
+		return false
+	}
+	for _, tok := range pathChannelTokens(u.Path) {
+		if isKnownReleaseCodename(tok) && !slices.Contains(allowed, tok) {
+			return true
+		}
+	}
+	return false
+}
+
+// classifyCandidate validates a candidate against sys and prerelease rules,
+// returning its ranking tier (native, generic, fallback) and any fallback label.
+func classifyCandidate(c Candidate, sys SystemInfo, allowedPrerelease map[string]bool) (tier int, fallback string, ok bool, reason string) {
+	if err := validateSourceURI(c.Source.URI); err != nil {
+		return 0, "", false, "invalid source"
+	}
+	if err := validateSourceSuiteAndComponents(c.Source.Suite, c.Source.Components); err != nil {
+		return 0, "", false, "invalid source"
+	}
+	archs, err := normalizeArchitectures(c.Source.Architectures)
+	if err != nil {
+		return 0, "", false, "invalid source"
+	}
+
+	sysArch := strings.ToLower(strings.TrimSpace(sys.Architecture))
+	if len(archs) > 0 && sysArch != "" && !slices.Contains(archs, sysArch) {
+		return 0, "", false, "incompatible architecture"
+	}
+
+	for _, tok := range candidatePrereleaseTokens(c, sys) {
+		if !allowedPrerelease[tok] {
+			return 0, "", false, "prerelease channel excluded: " + tok
 		}
 	}
 
-	// Check if all sources were matched
-	if len(matches) != len(sources) {
-		return nil, fmt.Errorf("could not match all sources (matched %d of %d)", len(matches), len(sources))
+	dist := strings.ToLower(c.Source.Suite)
+	osName := strings.ToLower(sys.OSName)
+	codename := strings.ToLower(sys.Codename)
+	ppa := isPPASource(c.Source.URI)
+	allowed := allowedSuites(sys, ppa)
+	fallback = c.Fallback
+
+	if fallback != "" {
+		if !slices.Contains(allowed, dist) {
+			return 0, "", false, "incompatible fallback suite"
+		}
+		return rankFallback, fallback, true, ""
 	}
 
-	return matches, nil
+	if idx := slices.Index(allowed, dist); idx == 0 {
+		if ppa && osName == "debian" {
+			return rankFallback, fmt.Sprintf("mapped from %s %s to Ubuntu %s", osName, codename, dist), true, ""
+		}
+		return rankNative, "", true, ""
+	} else if idx > 0 {
+		return rankFallback, fmt.Sprintf("LTS fallback from %s to %s", allowed[0], dist), true, ""
+	}
+
+	if ppa {
+		return 0, "", false, "incompatible PPA suite"
+	}
+	if dist == osName || dist == "stable" || dist == "any" {
+		if hasIncompatiblePathCodename(c.Source.URI, allowed) {
+			return 0, "", false, "incompatible release suite"
+		}
+		return rankGeneric, "", true, ""
+	}
+	if dist == "/" || dist == "./" || (strings.HasSuffix(dist, "/") && isGenericFlatSuite(dist, allowedPrerelease)) {
+		if hasIncompatiblePathCodename(c.Source.URI, allowed) {
+			return 0, "", false, "incompatible release suite"
+		}
+		return rankGeneric, "", true, ""
+	}
+	return 0, "", false, "incompatible release suite"
+}
+
+// rankCandidates filters out incompatible or disallowed prerelease candidates and
+// orders survivors by native, generic, and labeled fallback, preserving encounter order for ties.
+func rankCandidates(candidates []Candidate, sys SystemInfo, allowedPrerelease map[string]bool) ([]Candidate, []rejectedCandidate) {
+	type rankedCandidate struct {
+		cand Candidate
+		tier int
+	}
+	var kept []rankedCandidate
+	var rejected []rejectedCandidate
+	for _, c := range candidates {
+		tier, fallback, ok, reason := classifyCandidate(c, sys, allowedPrerelease)
+		if !ok {
+			rejected = append(rejected, rejectedCandidate{Candidate: c, Reason: reason})
+			continue
+		}
+		if fallback != "" {
+			c.Fallback = fallback
+		}
+		kept = append(kept, rankedCandidate{cand: c, tier: tier})
+	}
+	slices.SortStableFunc(kept, func(a, b rankedCandidate) int {
+		if a.tier < b.tier {
+			return -1
+		}
+		if a.tier > b.tier {
+			return 1
+		}
+		return 0
+	})
+	out := make([]Candidate, len(kept))
+	for i, k := range kept {
+		out[i] = k.cand
+	}
+	return out, rejected
+}
+
+// CheckPrivileges returns true if running as root
+func CheckPrivileges() bool {
+	return os.Geteuid() == 0
+}
+
+func isPPASource(debURL string) bool {
+	u, err := url.Parse(debURL)
+	if err != nil {
+		return false
+	}
+	host := strings.ToLower(u.Hostname())
+	return host == "ppa.launchpad.net" || host == "ppa.launchpadcontent.net"
 }
 
 // GenerateKeyPath creates the filesystem path for a key
@@ -433,65 +514,6 @@ func GenerateKeyPath(gpgURL, repoName string) (path, format string) {
 	return path, format
 }
 
-// GenerateSourcesEntry creates a deb822 format sources file
-func GenerateSourcesEntry(debLine, keyPath string) (entry, filename string) {
-	sources, err := parseSources(debLine, SystemInfo{})
-	if err != nil || len(sources) != 1 {
-		return "", ""
-	}
-	rendered := sources[0].Render(keyPath)
-	if rendered == "" {
-		return "", ""
-	}
-
-	// Generate filename from key path
-	base := filepath.Base(keyPath)
-	filename = strings.TrimSuffix(base, filepath.Ext(base)) + ".sources"
-
-	return strings.TrimSuffix(rendered, "\n"), filename
-}
-
-// CheckPrivileges returns true if running as root
-func CheckPrivileges() bool {
-	return os.Geteuid() == 0
-}
-
-// CheckDebianSystem returns true if running on Debian or derivative
-func CheckDebianSystem() bool {
-	// Check for dpkg
-	if _, err := os.Stat("/usr/bin/dpkg"); err != nil {
-		return false
-	}
-	// Check for apt
-	if _, err := os.Stat("/usr/bin/apt"); err != nil {
-		return false
-	}
-	return true
-}
-
-// CheckAptDirectories verifies required APT directories exist
-func CheckAptDirectories() error {
-	dirs := []string{
-		"/etc/apt/keyrings",
-		"/etc/apt/sources.list.d",
-	}
-
-	for _, dir := range dirs {
-		info, err := os.Stat(dir)
-		if err != nil {
-			if os.IsNotExist(err) {
-				return fmt.Errorf("directory %s does not exist", dir)
-			}
-			return fmt.Errorf("cannot access %s: %v", dir, err)
-		}
-		if !info.IsDir() {
-			return fmt.Errorf("%s is not a directory", dir)
-		}
-	}
-
-	return nil
-}
-
 // CheckConflicts checks if key or sources file already exist
 func CheckConflicts(keyPath, sourcesFilename string) (keyExists, sourceExists bool) {
 	_, err := os.Stat(keyPath)
@@ -502,127 +524,4 @@ func CheckConflicts(keyPath, sourcesFilename string) (keyExists, sourceExists bo
 	sourceExists = err == nil
 
 	return keyExists, sourceExists
-}
-
-// FilterSourcesForSystem filters deb sources to prefer those matching the running system
-func FilterSourcesForSystem(sources []string, sysInfo *SystemInfo) []string {
-	if sysInfo == nil || len(sources) == 0 {
-		return sources
-	}
-
-	type scoredSource struct {
-		source string
-		score  int
-	}
-
-	scored := make([]scoredSource, 0, len(sources))
-
-	for _, source := range sources {
-		score := scoreSource(source, sysInfo)
-		// Only include sources with non-negative scores
-		if score >= 0 {
-			scored = append(scored, scoredSource{source, score})
-		}
-	}
-
-	// Sort by score (highest first)
-	sort.Slice(scored, func(i, j int) bool {
-		return scored[i].score > scored[j].score
-	})
-
-	// Return sorted sources
-	result := make([]string, len(scored))
-	for i, s := range scored {
-		result[i] = s.source
-	}
-
-	return result
-}
-
-func isPPASource(debURL string) bool {
-	u, err := url.Parse(debURL)
-	if err != nil {
-		return false
-	}
-	host := strings.ToLower(u.Hostname())
-	return host == "ppa.launchpad.net" || host == "ppa.launchpadcontent.net"
-}
-
-// scoreSource assigns a score to a deb source based on system match
-// Higher score = better match
-func scoreSource(source string, sysInfo *SystemInfo) int {
-	if sysInfo == nil {
-		return -1000
-	}
-	parsed, err := parseSources(source, *sysInfo)
-	if err != nil || len(parsed) == 0 {
-		return -1000
-	}
-
-	best := -1000
-	for _, s := range parsed {
-		if sc := scoreParsedSource(s, *sysInfo); sc > best {
-			best = sc
-		}
-	}
-	return best
-}
-
-func scoreParsedSource(s Source, sys SystemInfo) int {
-	score := 0
-
-	dist := strings.ToLower(s.Suite)
-	osName := strings.ToLower(sys.OSName)
-	arch := strings.ToLower(strings.TrimSpace(sys.Architecture))
-
-	// Check architecture match using exact parsed tokens
-	if len(s.Architectures) > 0 && arch != "" {
-		if !slices.Contains(s.Architectures, arch) {
-			return -1000
-		}
-		score += 100
-	}
-
-	ppa := isPPASource(s.URI)
-	allowed := allowedSuites(sys, ppa)
-
-	// Check distribution/codename match
-	if idx := slices.Index(allowed, dist); idx == 0 {
-		score += 1000 // Exact primary suite match (highest priority)
-	} else if idx > 0 {
-		score += 500 // Allowed mapped fallback suite (PPA only)
-	} else if ppa {
-		return -1000 // PPAs allow only exact or explicitly mapped suites
-	} else if dist == osName {
-		score += 500 // OS name match (ubuntu, debian)
-	} else if dist == "stable" || dist == "any" {
-		score += 100 // Generic stable/any
-	} else {
-		return -1000 // Unmatched or unrelated release suite
-	}
-
-	hasComp := func(target string) bool {
-		for _, c := range s.Components {
-			if strings.EqualFold(c, target) {
-				return true
-			}
-		}
-		return false
-	}
-
-	// Prefer stable over testing/unstable
-	if strings.Contains(dist, "stable") && !strings.Contains(dist, "unstable") {
-		score += 20
-	}
-	if hasComp("main") && !strings.Contains(dist, "testing") && !hasComp("testing") {
-		score += 10
-	}
-	if strings.Contains(dist, "testing") || hasComp("testing") {
-		score -= 10
-	}
-	if strings.Contains(dist, "unstable") || hasComp("unstable") {
-		score -= 20
-	}
-
-	return score
 }

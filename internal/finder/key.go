@@ -9,7 +9,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"regexp"
 	"slices"
 	"strings"
 )
@@ -188,44 +187,4 @@ func parseGPGColons(r io.Reader) (string, error) {
 		return "", fmt.Errorf("expected 1 primary key fingerprint, got %d", primaryFPRCount)
 	}
 	return primaryFPR, nil
-}
-
-// detectKeyFormat identifies the format of validated PGP key data.
-func detectKeyFormat(data []byte) (string, error) {
-	k, err := inspectKey(context.Background(), data)
-	if err != nil {
-		return "", err
-	}
-	if k.Extension == ".asc" {
-		return "armored", nil
-	}
-	return "binary", nil
-}
-
-// NormalizeKey validates key material with GnuPG and returns bytes apt can use.
-func NormalizeKey(data []byte) ([]byte, error) {
-	k, err := inspectKey(context.Background(), data)
-	if err == nil {
-		return k.Data, nil
-	}
-	if hasSinglePublicArmorBlock(data) {
-		if extracted := extractArmoredKey(data); extracted != nil {
-			k, extErr := inspectKey(context.Background(), extracted)
-			if extErr != nil {
-				return nil, extErr
-			}
-			return k.Data, nil
-		}
-	}
-	return nil, err
-}
-
-// extractArmoredKey pulls out the PGP key block from surrounding text
-func extractArmoredKey(data []byte) []byte {
-	re := regexp.MustCompile(`(?s)-----BEGIN PGP PUBLIC KEY BLOCK-----.*?-----END PGP PUBLIC KEY BLOCK-----`)
-	match := re.Find(data)
-	if match == nil {
-		return nil
-	}
-	return match
 }

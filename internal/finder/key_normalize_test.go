@@ -11,17 +11,17 @@ import (
 )
 
 type KeyTestCase struct {
-	name       string
-	inputFile  string
-	wantFormat string // "armored", "binary", "dearmored"
-	wantError  bool
+	name          string
+	inputFile     string
+	wantExtension string // ".asc" or ".gpg"
+	wantError     bool
 }
 
 var keyTestCases = []KeyTestCase{
 	{
-		name:       "armored-with-headers",
-		inputFile:  "../../testdata/keys/armored-full.asc",
-		wantFormat: "armored",
+		name:          "armored-with-headers",
+		inputFile:     "../../testdata/keys/armored-full.asc",
+		wantExtension: ".asc",
 	},
 	{
 		name:      "armored-no-headers",
@@ -29,19 +29,19 @@ var keyTestCases = []KeyTestCase{
 		wantError: true, // missing blank line after armor header; rejected by GnuPG
 	},
 	{
-		name:       "binary-gpg",
-		inputFile:  "../../testdata/keys/binary.gpg",
-		wantFormat: "binary",
+		name:          "binary-gpg",
+		inputFile:     "../../testdata/keys/binary.gpg",
+		wantExtension: ".gpg",
 	},
 	{
-		name:       "dearmored-output",
-		inputFile:  "../../testdata/keys/dearmored.gpg",
-		wantFormat: "binary", // dearmored and binary are the same
+		name:          "dearmored-output",
+		inputFile:     "../../testdata/keys/dearmored.gpg",
+		wantExtension: ".gpg", // dearmored and binary are the same
 	},
 	{
 		name:      "html-wrapped",
 		inputFile: "../../testdata/keys/html-wrapped.txt",
-		wantError: true, // contains fake key payload; rejected by GnuPG
+		wantError: true, // surrounding text / fake key payload; rejected by inspectKey
 	},
 	{
 		name:      "not-a-key",
@@ -65,7 +65,10 @@ var keyTestCases = []KeyTestCase{
 	},
 }
 
-func TestDetectKeyFormat(t *testing.T) {
+func TestInspectKeyFormats(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+
 	for _, tc := range keyTestCases {
 		t.Run(tc.name, func(t *testing.T) {
 			data, err := os.ReadFile(tc.inputFile)
@@ -73,7 +76,7 @@ func TestDetectKeyFormat(t *testing.T) {
 				t.Fatalf("Test file not found: %s: %v", tc.inputFile, err)
 			}
 
-			format, err := detectKeyFormat(data)
+			got, err := inspectKey(ctx, data)
 			if tc.wantError {
 				if err == nil {
 					t.Error("Expected error, got none")
@@ -82,130 +85,23 @@ func TestDetectKeyFormat(t *testing.T) {
 			}
 
 			if err != nil {
-				t.Errorf("Unexpected error: %v", err)
+				t.Fatalf("Unexpected error: %v", err)
 			}
 
-			if format != tc.wantFormat {
-				t.Errorf("Format mismatch. Got %s, want %s", format, tc.wantFormat)
+			if got.Extension != tc.wantExtension {
+				t.Errorf("Extension mismatch. Got %s, want %s", got.Extension, tc.wantExtension)
 			}
-		})
-	}
-}
-
-func TestNormalizeKey(t *testing.T) {
-	tests := []struct {
-		name      string
-		inputFile string
-		wantType  string // what apt expects: "armored" or "binary"
-	}{
-		{
-			name:      "armored-stays-armored",
-			inputFile: "../../testdata/keys/armored-full.asc",
-			wantType:  "armored",
-		},
-		{
-			name:      "binary-stays-binary",
-			inputFile: "../../testdata/keys/binary.gpg",
-			wantType:  "binary",
-		},
-	}
-
-	for _, tc := range tests {
-		t.Run(tc.name, func(t *testing.T) {
-			input, err := os.ReadFile(tc.inputFile)
-			if err != nil {
-				t.Fatalf("Test file not found: %s: %v", tc.inputFile, err)
+			if !bytes.Equal(got.Data, data) {
+				t.Errorf("Key data was modified")
 			}
-
-			result, err := NormalizeKey(input)
-			if err != nil {
-				t.Fatalf("NormalizeKey failed: %v", err)
-			}
-
-			format, err := detectKeyFormat(result)
-			if err != nil {
-				t.Fatalf("detectKeyFormat failed: %v", err)
-			}
-			if format != tc.wantType {
-				t.Errorf("Wrong output format. Got %s, want %s", format, tc.wantType)
+			if len(got.Fingerprint) != 40 || !isValidFingerprint(got.Fingerprint) {
+				t.Errorf("Invalid fingerprint: %q", got.Fingerprint)
 			}
 		})
 	}
 }
 
-func TestExtractArmoredKey(t *testing.T) {
-	// Key buried in HTML/text
-	htmlWithKey := `
-	<html><body>
-	Some text here
-	-----BEGIN PGP PUBLIC KEY BLOCK-----
-	
-	mQINBFzZ...
-	-----END PGP PUBLIC KEY BLOCK-----
-	More text
-	</body></html>
-	`
-
-	key := extractArmoredKey([]byte(htmlWithKey))
-	if key == nil {
-		t.Fatal("Failed to extract key from HTML")
-	}
-
-	if !bytes.Contains(key, []byte("BEGIN PGP PUBLIC KEY BLOCK")) {
-		t.Error("Extracted data doesn't look like a key")
-	}
-}
-
-func TestNormalizeKeyEdgeCases(t *testing.T) {
-	tests := []struct {
-		name      string
-		inputFile string
-		wantError bool
-	}{
-		{
-			name:      "truncated-armored-key",
-			inputFile: "../../testdata/keys/truncated.asc",
-			wantError: true,
-		},
-		{
-			name:      "malformed-armored-key",
-			inputFile: "../../testdata/keys/malformed.asc",
-			wantError: true,
-		},
-		{
-			name:      "zero-byte-file",
-			inputFile: "../../testdata/keys/empty.gpg",
-			wantError: true,
-		},
-		{
-			name:      "garbage-text",
-			inputFile: "../../testdata/keys/garbage.txt",
-			wantError: true,
-		},
-	}
-
-	for _, tc := range tests {
-		t.Run(tc.name, func(t *testing.T) {
-			data, err := os.ReadFile(tc.inputFile)
-			if err != nil {
-				t.Fatalf("Test file not found: %s: %v", tc.inputFile, err)
-			}
-
-			_, err = NormalizeKey(data)
-			if tc.wantError {
-				if err == nil {
-					t.Errorf("Expected NormalizeKey to fail, but it succeeded")
-				}
-			} else {
-				if err != nil {
-					t.Errorf("Expected NormalizeKey to succeed, but got error: %v", err)
-				}
-			}
-		})
-	}
-}
-
-func TestNormalizeKeyRejectsSecretAndAmbiguous(t *testing.T) {
+func TestInspectKeyRejectsSecretAndAmbiguous(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 
@@ -238,27 +134,23 @@ func TestNormalizeKeyRejectsSecretAndAmbiguous(t *testing.T) {
 
 	t.Run("public-plus-secret", func(t *testing.T) {
 		combined := append(slices.Clone(keyAsc), secAsc...)
-		if _, err := NormalizeKey(combined); err == nil {
-			t.Fatal("expected NormalizeKey to reject public+secret material")
+		if _, err := inspectKey(ctx, combined); err == nil {
+			t.Fatal("expected inspectKey to reject public+secret material")
 		}
 	})
 
 	t.Run("two-public-keys", func(t *testing.T) {
 		combined := append(slices.Clone(keyAsc), wrongAsc...)
-		if _, err := NormalizeKey(combined); err == nil {
-			t.Fatal("expected NormalizeKey to reject ambiguous multi-key material")
+		if _, err := inspectKey(ctx, combined); err == nil {
+			t.Fatal("expected inspectKey to reject ambiguous multi-key material")
 		}
 	})
 
-	t.Run("html-wrapped-valid-public-key", func(t *testing.T) {
+	t.Run("html-wrapped-public-key-rejected", func(t *testing.T) {
 		wrapped := append([]byte("<html><body><pre>\n"), keyAsc...)
 		wrapped = append(wrapped, []byte("\n</pre></body></html>\n")...)
-		got, err := NormalizeKey(wrapped)
-		if err != nil {
-			t.Fatalf("expected NormalizeKey to accept single valid HTML-wrapped public key: %v", err)
-		}
-		if !bytes.Equal(got, bytes.TrimSpace(keyAsc)) {
-			t.Fatal("extracted key bytes did not match original public key")
+		if _, err := inspectKey(ctx, wrapped); err == nil {
+			t.Fatal("expected inspectKey to reject HTML-wrapped key material")
 		}
 	})
 }
