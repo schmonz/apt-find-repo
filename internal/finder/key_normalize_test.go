@@ -66,7 +66,7 @@ func TestDetectKeyFormat(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			data, err := os.ReadFile(tc.inputFile)
 			if err != nil {
-				t.Skipf("Test file not found: %s", tc.inputFile)
+				t.Fatalf("Test file not found: %s: %v", tc.inputFile, err)
 			}
 
 			format, err := detectKeyFormat(data)
@@ -176,7 +176,7 @@ func TestNormalizeKeyEdgeCases(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			data, err := os.ReadFile(tc.inputFile)
 			if err != nil {
-				t.Skipf("Test file not found: %s", tc.inputFile)
+				t.Fatalf("Test file not found: %s: %v", tc.inputFile, err)
 			}
 
 			_, err = NormalizeKey(data)
@@ -188,46 +188,6 @@ func TestNormalizeKeyEdgeCases(t *testing.T) {
 				if err != nil {
 					t.Errorf("Expected NormalizeKey to succeed, but got error: %v", err)
 				}
-			}
-		})
-	}
-}
-
-func TestKeyFetchAndNormalize(t *testing.T) {
-	// Integration test - needs network
-	if testing.Short() {
-		t.Skip("Skipping network test")
-	}
-
-	testURLs := []struct {
-		url      string
-		wantType string
-	}{
-		{
-			url:      "https://mirror.mwt.me/zoom/gpgkey",
-			wantType: "armored",
-		},
-		{
-			url:      "https://pkgs.tailscale.com/stable/ubuntu/jammy.noarmor.gpg",
-			wantType: "binary",
-		},
-	}
-
-	for _, tc := range testURLs {
-		t.Run(tc.url, func(t *testing.T) {
-			key, err := FetchKey(tc.url)
-			if err != nil {
-				t.Fatalf("Failed to fetch key: %v", err)
-			}
-
-			normalized, err := NormalizeKey(key)
-			if err != nil {
-				t.Fatalf("Failed to normalize: %v", err)
-			}
-
-			format, _ := detectKeyFormat(normalized)
-			if format != tc.wantType {
-				t.Errorf("Expected %s, got %s", tc.wantType, format)
 			}
 		})
 	}

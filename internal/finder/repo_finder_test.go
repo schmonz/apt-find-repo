@@ -2,8 +2,7 @@ package finder
 
 import (
 	"os"
-	"reflect"
-	"sort"
+	"slices"
 	"strings"
 	"testing"
 
@@ -46,10 +45,7 @@ var testCases = []TestCase{
 			"https://pkgs.tailscale.com/stable/ubuntu/jammy.noarmor.gpg",
 			"https://pkgs.tailscale.com/stable/ubuntu/focal.noarmor.gpg",
 		},
-		expectedDeb: []string{
-			"deb [signed-by=/usr/share/keyrings/tailscale-archive-keyring.gpg] https://pkgs.tailscale.com/stable/ubuntu jammy main",
-			"deb [signed-by=/usr/share/keyrings/tailscale-archive-keyring.gpg] https://pkgs.tailscale.com/stable/ubuntu focal main",
-		},
+		expectedDeb: []string{},
 	},
 	{
 		name:     "postgresql-official",
@@ -89,7 +85,6 @@ var testCases = []TestCase{
 		htmlFile: "../../testdata/webpages/grafana-official.html",
 		expectedGPG: []string{
 			"https://apt.grafana.com/gpg.key",
-			"https://apt.grafana.com/gpg",
 		},
 		expectedDeb: []string{
 			"deb [signed-by=/etc/apt/keyrings/grafana.gpg] https://apt.grafana.com stable main",
@@ -114,7 +109,7 @@ var testCases = []TestCase{
 			"https://syncthing.net/release-key.gpg",
 		},
 		expectedDeb: []string{
-			"deb [signed-by=/etc/apt/keyrings/syncthing-archive-keyring.gpg] https://apt.syncthing.net/ syncthing stable",
+			"deb [signed-by=/etc/apt/keyrings/syncthing-archive-keyring.gpg] https://apt.syncthing.net/ syncthing stable-v2",
 			"deb [signed-by=/etc/apt/keyrings/syncthing-archive-keyring.gpg] https://apt.syncthing.net/ syncthing candidate",
 		},
 	},
@@ -185,8 +180,6 @@ var testCases = []TestCase{
 		expectedGPG: []string{
 			"https://dl.cloudsmith.io/public/caddy/stable/gpg.key",
 			"https://dl.cloudsmith.io/public/caddy/testing/gpg.key",
-			"https://dl.cloudsmith.io/public/caddy/stable/gpg",
-			"https://dl.cloudsmith.io/public/caddy/testing/gpg",
 		},
 		expectedDeb: []string{},
 	},
@@ -391,12 +384,12 @@ func TestParseRepoPage(t *testing.T) {
 			gpgURLs, debLines := ParseRepoPage(string(html))
 
 			// Check GPG keys
-			if !stringSlicesEqual(gpgURLs, tc.expectedGPG) {
+			if !slices.Equal(gpgURLs, tc.expectedGPG) {
 				t.Errorf("GPG keys mismatch.\nGot:      %v\nExpected: %v", gpgURLs, tc.expectedGPG)
 			}
 
 			// Check deb lines
-			if !stringSlicesEqual(debLines, tc.expectedDeb) {
+			if !slices.Equal(debLines, tc.expectedDeb) {
 				t.Errorf("Deb lines mismatch.\nGot:      %v\nExpected: %v", debLines, tc.expectedDeb)
 			}
 		})
@@ -449,26 +442,57 @@ func TestFindDebLines(t *testing.T) {
 			}
 
 			debs := FindDebLines(doc, false, nil)
-			sort.Strings(debs)
-			sort.Strings(tc.wantDebs)
 
-			if !reflect.DeepEqual(debs, tc.wantDebs) {
+			if !slices.Equal(debs, tc.wantDebs) {
 				t.Errorf("Deb lines mismatch.\nGot:  %v\nWant: %v", debs, tc.wantDebs)
 			}
 		})
 	}
 }
 
-func stringSlicesEqual(a, b []string) bool {
-	if len(a) != len(b) {
-		return false
+func TestLinkedLists(t *testing.T) {
+	page, err := os.ReadFile("../../testdata/webpages/tailscale-official.html")
+	if err != nil {
+		t.Fatalf("Failed to read Tailscale fixture: %v", err)
 	}
-	for i := range a {
-		if !strings.Contains(a[i], b[i]) && !strings.Contains(b[i], a[i]) {
-			return false
+
+	base := "https://pkgs.tailscale.com/stable/ubuntu/"
+	want := []string{base + "jammy.tailscale-keyring.list", base + "focal.tailscale-keyring.list"}
+	if got := ListLinks(string(page)); !slices.Equal(got, want) {
+		t.Fatalf("links %q", got)
+	}
+	if _, lines := ParseRepoPage(string(page)); len(lines) != 0 {
+		t.Fatal(lines)
+	}
+
+	jammyList, err := os.ReadFile("../../testdata/lists/jammy.list")
+	if err != nil {
+		t.Fatalf("Failed to read jammy.list fixture: %v", err)
+	}
+	focalList, err := os.ReadFile("../../testdata/lists/focal.list")
+	if err != nil {
+		t.Fatalf("Failed to read focal.list fixture: %v", err)
+	}
+
+	fixtures := map[string][]byte{
+		want[0]: jammyList,
+		want[1]: focalList,
+	}
+	fetch := func(url string) ([]byte, error) {
+		data, ok := fixtures[url]
+		if !ok {
+			return nil, os.ErrNotExist
 		}
+		return data, nil
 	}
-	return true
+
+	wantLines := []string{
+		"deb [signed-by=/usr/share/keyrings/tailscale-archive-keyring.gpg] https://pkgs.tailscale.com/stable/ubuntu jammy main",
+		"deb [signed-by=/usr/share/keyrings/tailscale-archive-keyring.gpg] https://pkgs.tailscale.com/stable/ubuntu focal main",
+	}
+	if got := FollowLists(want, fetch); !slices.Equal(got, wantLines) {
+		t.Fatalf("FollowLists got %q, want %q", got, wantLines)
+	}
 }
 
 func TestMain(m *testing.M) {

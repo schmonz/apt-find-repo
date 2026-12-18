@@ -2,8 +2,7 @@ package finder
 
 import (
 	"os"
-	"reflect"
-	"sort"
+	"slices"
 	"testing"
 )
 
@@ -51,16 +50,17 @@ func TestParsePackagesFile(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			data, err := os.ReadFile(tc.packagesFile)
 			if err != nil {
-				t.Skipf("Test file not found: %s", tc.packagesFile)
+				t.Fatalf("Test file not found: %s: %v", tc.packagesFile, err)
 			}
 
-			packages := parsePackagesFile(data)
-			sort.Strings(packages)
-			sort.Strings(tc.wantPackages)
+			got := slices.Clone(parsePackagesFile(data))
+			want := slices.Clone(tc.wantPackages)
+			slices.Sort(got)
+			slices.Sort(want)
 
-			if !reflect.DeepEqual(packages, tc.wantPackages) && len(packages) != 0 && len(tc.wantPackages) != 0 {
+			if !slices.Equal(got, want) {
 				t.Errorf("Package list mismatch.\nGot:  %v (len=%d)\nWant: %v (len=%d)",
-					packages, len(packages), tc.wantPackages, len(tc.wantPackages))
+					got, len(got), want, len(want))
 			}
 		})
 	}

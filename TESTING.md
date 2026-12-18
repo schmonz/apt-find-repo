@@ -1,5 +1,14 @@
 # Testing Infrastructure Analysis
 
+## Running Tests
+
+- Default suite (offline, no root, uses local fixtures only): `go test ./...` or `make test`
+- Repeated short check: `go test -short -count=2 ./...`
+- Integration suite (`//go:build integration`): `make integration` (`go test -tags=integration -count=1 ./...`)
+  - Live key fetch/normalization (`TestKeyFetchAndNormalize`) requires network access to `mirror.mwt.me` and `pkgs.tailscale.com`.
+  - Release API lookup (`TestAPIFallback`) requires network/DNS access.
+  - Host codename mapping (`TestCodenameMapping`) inspects the running host OS.
+
 ## Current State
 
 ### 1. Test Data Coverage ✓

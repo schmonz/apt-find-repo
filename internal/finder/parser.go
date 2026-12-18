@@ -27,23 +27,13 @@ func findGPGKeys(doc *goquery.Document) []string {
 	var urls []string
 	text := doc.Text()
 
-	// Pattern 1: URLs ending in .gpg, .asc, .key, or /gpg
-	// Also supports OpenBuildService /public_key pattern
-	patterns := []string{
-		`https?://[^\s<>"']+\.(?:gpg|asc|key)`,
-		`https?://[^\s<>"']+/gpg`,
-		`https?://[^\s<>"']+\.noarmor\.gpg`,
-		`https?://[^\s<>"']+/public_key`,
-	}
+	tokenRe := regexp.MustCompile(`https?://[^\s<>"'\\]+`)
+	keySuffixRe := regexp.MustCompile(`(?:\.(?:gpg|asc|key)|/gpgkey|/gpg|/public_key)$`)
 
-	for _, pattern := range patterns {
-		re := regexp.MustCompile(pattern)
-		matches := re.FindAllString(text, -1)
-		for _, url := range matches {
-			// Filter out false positives
-			if isValidGPGURL(url) {
-				urls = append(urls, url)
-			}
+	for _, url := range tokenRe.FindAllString(text, -1) {
+		url = strings.TrimRight(url, ".,;:)|")
+		if keySuffixRe.MatchString(url) && isValidGPGURL(url) {
+			urls = append(urls, url)
 		}
 	}
 
@@ -76,8 +66,7 @@ func isValidGPGURL(url string) bool {
 	return true
 }
 
-// FindDebLines extracts deb source lines from a goquery document
-// If verbose is true and logger is provided, it logs .list file fetches
+// FindDebLines extracts local deb source lines from a goquery document.
 func FindDebLines(doc *goquery.Document, verbose bool, logger io.Writer) []string {
 	var lines []string
 
@@ -113,39 +102,41 @@ func FindDebLines(doc *goquery.Document, verbose bool, logger io.Writer) []strin
 		lines = append(lines, line)
 	}
 
-	// Look for .list files in curl/wget commands that we should fetch
+	return dedup(lines)
+}
+
+// ListLinks extracts unique .list file URLs referenced in curl/wget commands, preserving document order.
+func ListLinks(text string) []string {
 	listURLRe := regexp.MustCompile(`(?:curl|wget)[^\n]*?(https?://[^\s'"]+\.list)`)
-	listMatches := listURLRe.FindAllStringSubmatch(text, -1)
-
-	for _, match := range listMatches {
+	matches := listURLRe.FindAllStringSubmatch(text, -1)
+	var links []string
+	for _, match := range matches {
 		if len(match) > 1 {
-			listURL := match[1]
-			if verbose && logger != nil {
-				logger.Write([]byte("Following .list file: " + listURL + "\n"))
-			}
-
-			// Fetch the .list file
-			resp, err := http.Get(listURL)
-			if err != nil {
-				continue
-			}
-			body, err := io.ReadAll(resp.Body)
-			resp.Body.Close()
-			if err != nil {
-				continue
-			}
-
-			// Parse deb lines from the fetched file
-			listRe := regexp.MustCompile(`deb\s+(?:\[[^\]]+\]\s+)?https?://[^\s]+(?:\s+[a-zA-Z0-9][a-zA-Z0-9._-]*)+`)
-			listDebLines := listRe.FindAllString(string(body), -1)
-			for _, line := range listDebLines {
-				line = strings.TrimRight(line, `"';|`)
-				cleaned := regexp.MustCompile(`\s+`).ReplaceAllString(strings.TrimSpace(line), " ")
-				lines = append(lines, cleaned)
-			}
+			links = append(links, match[1])
 		}
 	}
+	return dedup(links)
+}
 
+// FollowLists fetches each .list URL using fetch and returns unique deb source lines in order.
+func FollowLists(links []string, fetch func(string) ([]byte, error)) []string {
+	if fetch == nil {
+		return nil
+	}
+	var lines []string
+	listRe := regexp.MustCompile(`deb\s+(?:\[[^\]]+\]\s+)?https?://[^\s]+(?:\s+(?:\./|[a-zA-Z0-9][a-zA-Z0-9._-]*))+`)
+	wsRe := regexp.MustCompile(`\s+`)
+	for _, link := range links {
+		body, err := fetch(link)
+		if err != nil {
+			continue
+		}
+		for _, line := range listRe.FindAllString(string(body), -1) {
+			line = strings.TrimRight(line, `"';|`)
+			cleaned := wsRe.ReplaceAllString(strings.TrimSpace(line), " ")
+			lines = append(lines, cleaned)
+		}
+	}
 	return dedup(lines)
 }
 

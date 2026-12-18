@@ -110,6 +110,25 @@ func main() {
 
 		htmlContent := string(body)
 		gpgURLs, debLines := finder.ParseRepoPage(htmlContent)
+		if len(debLines) == 0 {
+			links := finder.ListLinks(htmlContent)
+			if len(links) > 0 {
+				debLines = finder.FollowLists(links, func(listURL string) ([]byte, error) {
+					if verbose {
+						fmt.Fprintf(os.Stderr, "  Following .list file: %s\n", listURL)
+					}
+					listResp, err := http.Get(listURL)
+					if err != nil {
+						return nil, err
+					}
+					defer listResp.Body.Close()
+					if listResp.StatusCode != http.StatusOK {
+						return nil, fmt.Errorf("HTTP %d for %s", listResp.StatusCode, listURL)
+					}
+					return io.ReadAll(listResp.Body)
+				})
+			}
+		}
 
 		if len(gpgURLs) > 0 && len(debLines) > 0 {
 			if verbose {

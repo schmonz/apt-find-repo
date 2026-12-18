@@ -1,10 +1,13 @@
-.PHONY: build test clean install
+.PHONY: build test integration clean install
 
 build:
 	go build -o apt-find-repo ./cmd/apt-find-repo
 
 test:
 	go test -v ./...
+
+integration:
+	go test -tags=integration -count=1 ./...
 
 clean:
 	rm -f apt-find-repo
