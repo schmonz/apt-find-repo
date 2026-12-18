@@ -130,6 +130,16 @@ var excludedSearchRules = []excludedRule{
 // candidate pages for pattern. It distinguishes empty terms, missing ddgr,
 // failed search execution, invalid JSON, and no remaining candidates.
 func Search(ctx context.Context, pattern string) ([]string, error) {
+	return runSearch(ctx, pattern, "debian ubuntu apt repository install")
+}
+
+// SearchPPA invokes ddgr with a 15-second context cap to discover up to ten ranked
+// candidate PPA pages for pattern.
+func SearchPPA(ctx context.Context, pattern string) ([]string, error) {
+	return runSearch(ctx, pattern, "ppa")
+}
+
+func runSearch(ctx context.Context, pattern, suffix string) ([]string, error) {
 	term := normalizeSearchTerm(pattern)
 	if term == "" {
 		return nil, fmt.Errorf("empty search term")
@@ -142,7 +152,7 @@ func Search(ctx context.Context, pattern string) ([]string, error) {
 	searchCtx, cancel := context.WithTimeout(ctx, searchTimeout)
 	defer cancel()
 
-	query := fmt.Sprintf("%s debian ubuntu apt repository install", term)
+	query := term + " " + suffix
 	cmd := exec.CommandContext(searchCtx, "ddgr", "--json", "--num", ddgrResultCount, "--np", "--", query)
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
@@ -216,10 +226,20 @@ func rankURLs(term string, data []byte) ([]string, error) {
 		if seen[dedupKey] {
 			continue
 		}
-		seen[dedupKey] = true
 
+		isPreferred := cleanTerm != "" && hasHostnameLabel(u.Hostname(), cleanTerm)
+		if root := githubRepoRoot(u); root != "" && !seen[root] {
+			seen[root] = true
+			if isPreferred {
+				preferred = append(preferred, root)
+			} else {
+				others = append(others, root)
+			}
+		}
+
+		seen[dedupKey] = true
 		cleaned := u.String()
-		if cleanTerm != "" && hasHostnameLabel(u.Hostname(), cleanTerm) {
+		if isPreferred {
 			preferred = append(preferred, cleaned)
 		} else {
 			others = append(others, cleaned)
@@ -231,6 +251,22 @@ func rankURLs(term string, data []byte) ([]string, error) {
 		ranked = ranked[:maxSearchResults]
 	}
 	return ranked, nil
+}
+
+func githubRepoRoot(u *url.URL) string {
+	if strings.TrimSuffix(strings.ToLower(u.Hostname()), ".") != "github.com" {
+		return ""
+	}
+	var segs []string
+	for _, s := range strings.Split(u.EscapedPath(), "/") {
+		if s != "" {
+			segs = append(segs, s)
+		}
+	}
+	if len(segs) < 4 || (segs[2] != "blob" && segs[2] != "tree") {
+		return ""
+	}
+	return "https://github.com/" + segs[0] + "/" + segs[1]
 }
 
 func isExcludedSearchURL(u *url.URL) bool {

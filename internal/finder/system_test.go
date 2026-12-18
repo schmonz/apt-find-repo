@@ -33,6 +33,12 @@ func TestMintBase(t *testing.T) {
 			wantCodename: "noble",
 		},
 		{
+			name:         "mint-27-adrien-resolute",
+			input:        "ID=linuxmint\nVERSION_CODENAME=adrien\nUBUNTU_CODENAME=resolute\n",
+			wantOS:       "ubuntu",
+			wantCodename: "resolute",
+		},
+		{
 			name:         "ubuntu",
 			input:        "ID=ubuntu\nVERSION_CODENAME=jammy\nUBUNTU_CODENAME=jammy\n",
 			wantOS:       "ubuntu",
@@ -110,6 +116,18 @@ func TestAllowedSuites(t *testing.T) {
 			want: []string{"questing"},
 		},
 		{
+			name: "ubuntu-resolute-lts-ppa",
+			sys:  SystemInfo{OSName: "ubuntu", Codename: "resolute", Architecture: "amd64"},
+			ppa:  true,
+			want: []string{"resolute"},
+		},
+		{
+			name: "ubuntu-resolute-lts-ordinary",
+			sys:  SystemInfo{OSName: "ubuntu", Codename: "resolute", Architecture: "amd64"},
+			ppa:  false,
+			want: []string{"resolute"},
+		},
+		{
 			name: "ubuntu-lts-ppa",
 			sys:  SystemInfo{OSName: "ubuntu", Codename: "noble", Architecture: "amd64"},
 			ppa:  true,
@@ -173,7 +191,7 @@ func TestAllowedSuites(t *testing.T) {
 }
 
 func TestIsUbuntuLTS(t *testing.T) {
-	for _, codename := range []string{"noble", "Noble", "JAMMY"} {
+	for _, codename := range []string{"resolute", "Resolute", "noble", "Noble", "JAMMY"} {
 		if !IsUbuntuLTS(codename) {
 			t.Errorf("IsUbuntuLTS(%q) = false, want true", codename)
 		}
@@ -182,6 +200,15 @@ func TestIsUbuntuLTS(t *testing.T) {
 		if IsUbuntuLTS(codename) {
 			t.Errorf("IsUbuntuLTS(%q) = true, want false", codename)
 		}
+	}
+	if got := GetNearestPastLTS("resolute"); got != "resolute" {
+		t.Errorf("GetNearestPastLTS(resolute) = %q, want resolute", got)
+	}
+	if got := GetNearestPastLTS("questing"); got != "noble" {
+		t.Errorf("GetNearestPastLTS(questing) = %q, want noble", got)
+	}
+	if !isKnownReleaseCodename("resolute") {
+		t.Errorf("isKnownReleaseCodename(resolute) = false, want true")
 	}
 }
 

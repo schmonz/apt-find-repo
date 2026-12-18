@@ -107,6 +107,53 @@ func TestRankURLs(t *testing.T) {
 			t.Fatalf("got %v, want empty", urls)
 		}
 	})
+
+	t.Run("github-blob-and-tree-expand-repo-root-dedup-and-cap", func(t *testing.T) {
+		data := []byte(`[
+			{"url": "https://github.com/org/app/blob/main/README.md"},
+			{"url": "https://github.com/org/app/tree/main/docs"},
+			{"url": "https://github.com/org/app"},
+			{"url": "https://github.com/already/root"},
+			{"url": "https://github.com/already/root/tree/main/debian"},
+			{"url": "https://github.com/short/repo/blob"},
+			{"url": "https://github.com/other/repo/issues/1"},
+			{"url": "https://gitlab.com/org/app/blob/main/README.md"}
+		]`)
+		urls, err := rankURLs("app", data)
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		want := []string{
+			"https://github.com/org/app",
+			"https://github.com/org/app/blob/main/README.md",
+			"https://github.com/org/app/tree/main/docs",
+			"https://github.com/already/root",
+			"https://github.com/already/root/tree/main/debian",
+			"https://github.com/short/repo/blob",
+			"https://github.com/other/repo/issues/1",
+			"https://gitlab.com/org/app/blob/main/README.md",
+		}
+		if !slices.Equal(urls, want) {
+			t.Fatalf("got %v, want %v", urls, want)
+		}
+
+		// Expansion at the 10-page boundary still honors maxSearchResults.
+		var entries []string
+		for i := 1; i <= 9; i++ {
+			entries = append(entries, fmt.Sprintf(`{"url": "https://site%d.example.org/app"}`, i))
+		}
+		entries = append(entries, `{"url": "https://github.com/last/repo/blob/main/README.md"}`)
+		capped, err := rankURLs("app", []byte("["+strings.Join(entries, ",")+"]"))
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if len(capped) != 10 {
+			t.Fatalf("got %d URLs, want 10: %v", len(capped), capped)
+		}
+		if capped[9] != "https://github.com/last/repo" {
+			t.Fatalf("expected repo root at index 9, got %v", capped)
+		}
+	})
 }
 
 func TestSearch(t *testing.T) {
@@ -233,6 +280,28 @@ printf '[{"url":"https://other.org/reddit.com"},{"url":"https://demo.org/install
 		}
 		if !slices.Equal(urls, []string{"https://demo.org/install", "https://other.org/reddit.com"}) {
 			t.Fatal(urls)
+		}
+	})
+
+	t.Run("search-ppa-uses-ppa-query-and-shared-flags", func(t *testing.T) {
+		dir := writeFakeDDGR(t, `
+if [ "$1" != "--json" ] || [ "$2" != "--num" ] || [ "$3" != "25" ] || [ "$4" != "--np" ] || [ "$5" != "--" ]; then
+  echo "unexpected args: $*" >&2
+  exit 3
+fi
+if [ "$6" != "demo ppa" ]; then
+  echo "unexpected query: $6" >&2
+  exit 4
+fi
+printf '[{"url":"https://old.reddit.com/r/linux"},{"url":"https://launchpad.net/~demo/+archive/ubuntu/ppa#top"}]'
+`)
+		t.Setenv("PATH", dir)
+		urls, err := SearchPPA(context.Background(), "demo*?")
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if !slices.Equal(urls, []string{"https://launchpad.net/~demo/+archive/ubuntu/ppa"}) {
+			t.Fatalf("got %v", urls)
 		}
 	})
 }

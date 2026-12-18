@@ -178,20 +178,25 @@ func allowedSuites(sys SystemInfo, ppa bool) []string {
 func IsUbuntuLTS(codename string) bool {
 	codename = strings.ToLower(codename)
 	ltsReleases := map[string]bool{
-		"noble":  true, // 24.04 LTS
-		"jammy":  true, // 22.04 LTS
-		"focal":  true, // 20.04 LTS
-		"bionic": true, // 18.04 LTS
-		"xenial": true, // 16.04 LTS
-		"trusty": true, // 14.04 LTS
+		"resolute": true, // 26.04 LTS
+		"noble":    true, // 24.04 LTS
+		"jammy":    true, // 22.04 LTS
+		"focal":    true, // 20.04 LTS
+		"bionic":   true, // 18.04 LTS
+		"xenial":   true, // 16.04 LTS
+		"trusty":   true, // 14.04 LTS
 	}
 	return ltsReleases[codename]
 }
 
-// GetNearestPastLTS returns the nearest past LTS release for non-LTS Ubuntu releases
-// Returns empty string if already on LTS or unknown codename
+// GetNearestPastLTS returns the nearest past LTS release for non-LTS Ubuntu releases.
+// It returns "resolute" for "resolute" and empty string for other LTS or unknown codenames.
 func GetNearestPastLTS(codename string) string {
 	codename = strings.ToLower(codename)
+
+	if codename == "resolute" {
+		return "resolute"
+	}
 
 	// If already LTS, no fallback needed
 	if IsUbuntuLTS(codename) {

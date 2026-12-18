@@ -193,7 +193,7 @@ var (
 	versionVarRe       = regexp.MustCompile(`\$\{VERSION\}|\$VERSION\b`)
 	htmlPrefixRe       = regexp.MustCompile(`(?is)^(?:<!doctype\s+html|<html\b|<head\b|<body\b|<main\b|<article\b|<section\b|<div\b|<pre\b|<code\b|<ol\b|<ul\b|<p\b|<h[1-6]\b)`)
 	htmlCloseRe        = regexp.MustCompile(`(?is)</(?:html|body|pre|code|div|section|article|main)>`)
-	nonAPTCmdRe        = regexp.MustCompile(`(?im)(?:^|[;&|]\s*)(?:sudo\s+|run0\s+)?(?:rpm|rpmkeys|rpm-ostree|yum|yum-config-manager|dnf|zypper|pacman|pacman-key)\b|/etc/yum\.repos\.d/|/etc/zypp/|/etc/pacman\.conf|\bbaseurl=|\bgpgkey=`)
+	nonAPTCmdRe        = regexp.MustCompile(`(?im)(?:^|[;&|]\s*)(?:sudo\s+|run0\s+|\$SUDO\s+|\$\{SUDO\}\s+)?(?:rpm|rpmkeys|rpm-ostree|yum|yum-config-manager|dnf|zypper|pacman|pacman-key)\b|/etc/yum\.repos\.d/|/etc/zypp/|/etc/pacman\.conf|\bbaseurl=|\bgpgkey=`)
 	aptMarkerRe        = regexp.MustCompile(`(?im)(?:^|[;&|\s])(?:apt|apt-get|add-apt-repository)\b|(?:^|[\s'"])deb[ \t]+(?:\[|https?://)|(?:^|\n)Types:[ \t]*deb\b|signed-by=|/etc/apt/|/usr/share/keyrings/|ppa:`)
 	signedByOptRe      = regexp.MustCompile(`(?i)\bsigned-by=([^\s\]]+)`)
 )
@@ -518,9 +518,13 @@ func processShellCommand(cmd string, sys SystemInfo, localFiles map[string][]str
 	}
 	verb := firstTokens[0]
 
+	if dlVerb, ok := normalizeDownloadVerb(verb); ok {
+		processDownloadPipeline(dlVerb, firstTokens, stages, localFiles, ev)
+		return
+	}
+
 	switch verb {
-	case "curl", "wget":
-		processDownloadPipeline(verb, firstTokens, stages, localFiles, ev)
+	case "rpm", "dnf", "yum", "tdnf", "zypper", "pacman", "apk", "brew":
 		return
 	case "echo", "printf":
 		payload := extractEchoPayload(stages[0])
@@ -656,7 +660,21 @@ func isKeyringPath(lowerPath string) bool {
 		strings.HasPrefix(lowerPath, "/usr/share/postgresql-common/")
 }
 
+func normalizeDownloadVerb(verb string) (string, bool) {
+	switch verb {
+	case "curl", "$CURL", "${CURL}":
+		return "curl", true
+	case "wget", "$WGET", "${WGET}":
+		return "wget", true
+	default:
+		return "", false
+	}
+}
+
 func parseDownloadCommand(verb string, tokens []string) (urlStr, outPath string) {
+	if dlVerb, ok := normalizeDownloadVerb(verb); ok {
+		verb = dlVerb
+	}
 	args := tokens[1:]
 	var dirPrefix string
 	endOfFlags := false
@@ -1044,7 +1062,7 @@ func extractOneLineSignedBy(line string) string {
 
 func stripCommandPrefix(tokens []string) []string {
 	for len(tokens) > 0 {
-		if tokens[0] == "sudo" || tokens[0] == "env" {
+		if tokens[0] == "sudo" || tokens[0] == "env" || tokens[0] == "$SUDO" || tokens[0] == "${SUDO}" {
 			tokens = tokens[1:]
 			continue
 		}

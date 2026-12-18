@@ -1010,4 +1010,235 @@ curl -fsSL https://dup.test/repo.list -o /etc/apt/sources.list.d/dup.list</pre><
 			t.Fatalf("expected duplicate skipped URL counted once, got: %v", err)
 		}
 	})
+
+	t.Run("confirmed-miss-surfaces-single-and-truncated-available-packages", func(t *testing.T) {
+		keyAsc, err := os.ReadFile(filepath.Join("../../testdata/apt/key.asc"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		setupFakeAPT := func(t *testing.T, pkgs []string) {
+			t.Helper()
+			binDir := t.TempDir()
+			aptGet := filepath.Join(binDir, "apt-get")
+			aptCache := filepath.Join(binDir, "apt-cache")
+			if err := os.WriteFile(aptGet, []byte("#!/bin/sh\nexit 0\n"), 0755); err != nil {
+				t.Fatal(err)
+			}
+			var sb strings.Builder
+			sb.WriteString("#!/bin/sh\ncat <<'EOF'\n")
+			for _, p := range pkgs {
+				fmt.Fprintf(&sb, "Package: %s\nArchitecture: amd64\n\n", p)
+			}
+			sb.WriteString("EOF\n")
+			if err := os.WriteFile(aptCache, []byte(sb.String()), 0755); err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv("PATH", binDir+string(os.PathListSeparator)+cmdPath())
+		}
+
+		cand := Candidate{
+			Page:   "https://pkg.helium.computer/deb",
+			KeyURL: "https://pkg.helium.computer/key.asc",
+			Source: Source{URI: "https://pkg.helium.computer/deb", Suite: "noble", Components: []string{"main"}},
+		}
+
+		t.Run("single-package-miss", func(t *testing.T) {
+			setupFakeAPT(t, []string{"helium-bin", "helium-bin"})
+			verify := NewVerifier(func(_ context.Context, _ string) ([]byte, error) {
+				return keyAsc, nil
+			}, ubuntuNoble)
+			_, err := verify(context.Background(), cand, "helium-browser*")
+			if err == nil {
+				t.Fatal("expected miss error")
+			}
+			want := `no packages matching "helium-browser*" (1 available: helium-bin)`
+			if err.Error() != want {
+				t.Fatalf("err = %q, want %q", err.Error(), want)
+			}
+
+			pageHTML := `<pre>curl -fsSL https://pkg.helium.computer/key.asc -o /etc/apt/keyrings/helium.asc
+echo "deb [signed-by=/etc/apt/keyrings/helium.asc] https://pkg.helium.computer/deb noble main"</pre>`
+			f := Finder{
+				System: ubuntuNoble,
+				Fetch: func(_ context.Context, rawURL string) ([]byte, error) {
+					return []byte(pageHTML), nil
+				},
+				Verify: verify,
+			}
+			_, ferr := f.Find(context.Background(), "helium-browser*", "https://pkg.helium.computer/docs")
+			if ferr == nil {
+				t.Fatal("expected exhaustion error")
+			}
+			for _, sub := range []string{
+				`no repository verified package "helium-browser*"`,
+				"confirmed misses: 1",
+				"; available packages in verified sources include: helium-bin; rerun with -v for details",
+			} {
+				if !strings.Contains(ferr.Error(), sub) {
+					t.Errorf("exhaustion error %q missing %q", ferr.Error(), sub)
+				}
+			}
+		})
+
+		t.Run("large-repo-truncates-at-8", func(t *testing.T) {
+			var pkgs []string
+			for i := 17; i >= 1; i-- {
+				pkgs = append(pkgs, fmt.Sprintf("pkg%02d", i))
+			}
+			setupFakeAPT(t, pkgs)
+			verify := NewVerifier(func(_ context.Context, _ string) ([]byte, error) {
+				return keyAsc, nil
+			}, ubuntuNoble)
+			_, err := verify(context.Background(), cand, "helium-browser*")
+			if err == nil {
+				t.Fatal("expected miss error")
+			}
+			want := `no packages matching "helium-browser*" (17 available: pkg01, pkg02, pkg03, pkg04, pkg05, pkg06, pkg07, pkg08, ..., +9 more)`
+			if err.Error() != want {
+				t.Fatalf("err = %q, want %q", err.Error(), want)
+			}
+
+			pageHTML := `<pre>curl -fsSL https://pkg.helium.computer/key.asc -o /etc/apt/keyrings/helium.asc
+echo "deb [signed-by=/etc/apt/keyrings/helium.asc] https://pkg.helium.computer/deb noble main"</pre>`
+			f := Finder{
+				System: ubuntuNoble,
+				Fetch: func(_ context.Context, rawURL string) ([]byte, error) {
+					return []byte(pageHTML), nil
+				},
+				Verify: verify,
+			}
+			_, ferr := f.Find(context.Background(), "helium-browser*", "https://pkg.helium.computer/docs")
+			if ferr == nil {
+				t.Fatal("expected exhaustion error")
+			}
+			wantHint := "; available packages in verified sources include: pkg01, pkg02, pkg03, pkg04, pkg05, pkg06, pkg07, pkg08, ...; rerun with -v for details"
+			if !strings.Contains(ferr.Error(), wantHint) {
+				t.Fatalf("exhaustion error %q missing %q", ferr.Error(), wantHint)
+			}
+		})
+	})
+
+	t.Run("fallback-search-behavior", func(t *testing.T) {
+		p1HTML := `<pre>curl -fsSL https://p1.test/key.gpg -o /etc/apt/keyrings/p1.gpg
+echo "deb [signed-by=/etc/apt/keyrings/p1.gpg] https://p1.test/apt noble main"</pre>`
+		p2HTML := `<pre>curl -fsSL https://p2.test/key.gpg -o /etc/apt/keyrings/p2.gpg
+echo "deb [signed-by=/etc/apt/keyrings/p2.gpg] https://p2.test/apt noble main"</pre>`
+
+		t.Run("primary-success-skips-fallback", func(t *testing.T) {
+			f := Finder{
+				System: ubuntuNoble,
+				Search: func(context.Context, string) ([]string, error) {
+					return []string{"https://p1.test/docs"}, nil
+				},
+				FallbackSearch: func(context.Context, string) ([]string, error) {
+					t.Fatal("FallbackSearch must not be called when primary search succeeds")
+					return nil, nil
+				},
+				Fetch: func(_ context.Context, _ string) ([]byte, error) {
+					return []byte(p1HTML), nil
+				},
+				Verify: func(_ context.Context, cand Candidate, _ string) (Result, error) {
+					return Result{Candidate: cand, Packages: []string{"demo"}}, nil
+				},
+			}
+			if _, err := f.Find(context.Background(), "demo*", ""); err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+		})
+
+		t.Run("explicit-url-skips-fallback", func(t *testing.T) {
+			f := Finder{
+				System: ubuntuNoble,
+				FallbackSearch: func(context.Context, string) ([]string, error) {
+					t.Fatal("FallbackSearch must not be called for explicit URL")
+					return nil, nil
+				},
+				Fetch: func(_ context.Context, _ string) ([]byte, error) {
+					return []byte(p1HTML), nil
+				},
+				Verify: func(_ context.Context, _ Candidate, _ string) (Result, error) {
+					return Result{}, errPackageNotFound
+				},
+			}
+			if _, err := f.Find(context.Background(), "demo*", "https://p1.test/docs"); err == nil {
+				t.Fatal("expected exhaustion error")
+			}
+		})
+
+		t.Run("primary-miss-runs-fallback-skips-visited-and-finds-new-page", func(t *testing.T) {
+			var fetched []string
+			var fallbackCalls int
+			f := Finder{
+				System: ubuntuNoble,
+				Search: func(context.Context, string) ([]string, error) {
+					return []string{"https://p1.test/docs"}, nil
+				},
+				FallbackSearch: func(context.Context, string) ([]string, error) {
+					fallbackCalls++
+					return []string{"https://p1.test/docs#dup", "https://p2.test/docs"}, nil
+				},
+				Fetch: func(_ context.Context, rawURL string) ([]byte, error) {
+					fetched = append(fetched, rawURL)
+					if rawURL == "https://p1.test/docs" {
+						return []byte(p1HTML), nil
+					}
+					if rawURL == "https://p2.test/docs" {
+						return []byte(p2HTML), nil
+					}
+					return nil, fmt.Errorf("unexpected fetch %s", rawURL)
+				},
+				Verify: func(_ context.Context, cand Candidate, _ string) (Result, error) {
+					if cand.Source.URI == "https://p2.test/apt" {
+						return Result{Candidate: cand, Packages: []string{"demo"}}, nil
+					}
+					return Result{}, errPackageNotFound
+				},
+			}
+			got, err := f.Find(context.Background(), "demo*", "")
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if fallbackCalls != 1 {
+				t.Fatalf("fallbackCalls = %d, want 1", fallbackCalls)
+			}
+			if !slices.Equal(fetched, []string{"https://p1.test/docs", "https://p2.test/docs"}) {
+				t.Fatalf("fetched = %v, want p1 then p2 without refetching p1", fetched)
+			}
+			if got.Candidate.Source.URI != "https://p2.test/apt" {
+				t.Fatalf("got URI = %q, want https://p2.test/apt", got.Candidate.Source.URI)
+			}
+		})
+
+		t.Run("primary-miss-and-non-fatal-fallback-error-returns-exhaustion", func(t *testing.T) {
+			var logBuf bytes.Buffer
+			f := Finder{
+				System: ubuntuNoble,
+				Search: func(context.Context, string) ([]string, error) {
+					return []string{"https://p1.test/docs"}, nil
+				},
+				FallbackSearch: func(context.Context, string) ([]string, error) {
+					return nil, errors.New("ddgr rate limit")
+				},
+				Fetch: func(_ context.Context, _ string) ([]byte, error) {
+					return []byte(p1HTML), nil
+				},
+				Verify: func(_ context.Context, _ Candidate, _ string) (Result, error) {
+					return Result{}, errPackageNotFound
+				},
+				Log: &logBuf,
+			}
+			_, err := f.Find(context.Background(), "demo*", "")
+			if err == nil {
+				t.Fatal("expected exhaustion error")
+			}
+			for _, sub := range []string{`no repository verified package "demo*"`, "1 page", "1 source", "confirmed misses: 1", "rerun with -v for details"} {
+				if !strings.Contains(err.Error(), sub) {
+					t.Errorf("exhaustion error %q missing %q", err.Error(), sub)
+				}
+			}
+			if !strings.Contains(logBuf.String(), "ddgr rate limit") {
+				t.Fatalf("expected fallback error logged, got:\n%s", logBuf.String())
+			}
+		})
+	})
 }

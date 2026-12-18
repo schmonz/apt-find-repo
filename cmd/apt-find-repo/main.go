@@ -32,11 +32,12 @@ func main() {
 			logOut = os.Stderr
 		}
 		f := finder.Finder{
-			System: *sysInfo,
-			Fetch:  fetch,
-			Search: finder.Search,
-			Verify: finder.NewVerifier(fetch, *sysInfo),
-			Log:    logOut,
+			System:         *sysInfo,
+			Fetch:          fetch,
+			Search:         finder.Search,
+			FallbackSearch: finder.SearchPPA,
+			Verify:         finder.NewVerifier(fetch, *sysInfo),
+			Log:            logOut,
 		}
 		return f.Find(ctx, pattern, page)
 	}

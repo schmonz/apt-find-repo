@@ -17,6 +17,7 @@ const (
 	candidateVerifyTimeout = 30 * time.Second
 	maxLinkedDocsPerPage   = 8
 	maxCandidatesPerPage   = 32
+	maxSamplePackages      = 8
 
 	reasonNoMatch     = "no matching package"
 	reasonBadKey      = "bad key"
@@ -40,8 +41,10 @@ var (
 )
 
 type verifyError struct {
-	reason string
-	err    error
+	reason        string
+	available     []string
+	availableMore bool
+	err           error
 }
 
 func (e *verifyError) Error() string {
@@ -66,11 +69,12 @@ type Verify func(context.Context, Candidate, string) (Result, error)
 
 // Finder orchestrates repository discovery across search results or an explicit page.
 type Finder struct {
-	System SystemInfo
-	Fetch  Fetch
-	Search func(context.Context, string) ([]string, error)
-	Verify Verify
-	Log    io.Writer
+	System         SystemInfo
+	Fetch          Fetch
+	Search         func(context.Context, string) ([]string, error)
+	FallbackSearch func(context.Context, string) ([]string, error)
+	Verify         Verify
+	Log            io.Writer
 }
 
 type discoveryStats struct {
@@ -79,6 +83,8 @@ type discoveryStats struct {
 	confirmedMiss  int
 	verifyFailures int
 	reasons        map[string]int
+	availablePkgs  []string
+	availableMore  bool
 }
 
 func newDiscoveryStats() *discoveryStats {
@@ -90,6 +96,23 @@ func (s *discoveryStats) addReason(reason string) {
 		return
 	}
 	s.reasons[reason]++
+}
+
+func (s *discoveryStats) addAvailablePackages(names []string, more bool) {
+	if more {
+		s.availableMore = true
+	}
+	if len(names) == 0 {
+		return
+	}
+	combined := append(slices.Clone(s.availablePkgs), names...)
+	normalized := normalizePackageNames(combined)
+	if len(normalized) > maxSamplePackages {
+		s.availablePkgs = normalized[:maxSamplePackages]
+		s.availableMore = true
+		return
+	}
+	s.availablePkgs = normalized
 }
 
 func (f Finder) logf(format string, args ...any) {
@@ -203,9 +226,22 @@ func newVerifier(fetch Fetch, sys SystemInfo, aptTimeout time.Duration) Verify {
 
 		matched := matchPackages(pattern, packages)
 		if len(matched) == 0 {
+			available := normalizePackageNames(packages)
+			sample := available
+			more := false
+			if len(sample) > maxSamplePackages {
+				sample = sample[:maxSamplePackages]
+				more = true
+			}
+			msg := fmt.Sprintf("no packages matching %q (%d available)", pattern, len(available))
+			if len(available) > 0 {
+				msg = fmt.Sprintf("no packages matching %q (%d available: %s)", pattern, len(available), formatPackageSample(available, maxSamplePackages))
+			}
 			return Result{}, &verifyError{
-				reason: reasonNoMatch,
-				err:    fmt.Errorf("no packages matching %q (%d available)", pattern, len(packages)),
+				reason:        reasonNoMatch,
+				available:     sample,
+				availableMore: more,
+				err:           errors.New(msg),
 			}
 		}
 
@@ -257,16 +293,59 @@ func (f Finder) Find(ctx context.Context, pattern, page string) (Result, error) 
 	}
 
 	stats := newDiscoveryStats()
-	if len(pages) == 0 {
-		stats.addReason("no search results")
-		return Result{}, exhaustionError(pattern, stats)
-	}
-
+	seenPages := make(map[string]bool)
 	seenCandidates := make(map[string]bool)
 
+	res, found, err := f.searchPages(ctx, pattern, pages, allowedPrerelease, seenPages, seenCandidates, stats)
+	if err != nil {
+		return Result{}, err
+	}
+	if found {
+		return res, nil
+	}
+
+	if page == "" && f.FallbackSearch != nil && ctx.Err() == nil {
+		fallbackPages, fbErr := f.FallbackSearch(ctx, pattern)
+		if fbErr != nil {
+			if isFatalDiscoveryError(ctx, fbErr) {
+				return Result{}, stopError(ctx, pattern, stats, fbErr)
+			}
+			f.logf("fallback search failed for %q: %v", pattern, fbErr)
+		} else {
+			res, found, err = f.searchPages(ctx, pattern, dedupURLs(fallbackPages), allowedPrerelease, seenPages, seenCandidates, stats)
+			if err != nil {
+				return Result{}, err
+			}
+			if found {
+				return res, nil
+			}
+		}
+	}
+
+	if stats.pagesTried == 0 {
+		stats.addReason("no search results")
+	}
+	return Result{}, exhaustionError(pattern, stats)
+}
+
+func (f Finder) searchPages(
+	ctx context.Context,
+	pattern string,
+	pages []string,
+	allowedPrerelease map[string]bool,
+	seenPages map[string]bool,
+	seenCandidates map[string]bool,
+	stats *discoveryStats,
+) (Result, bool, error) {
 	for _, pageURL := range pages {
+		pageKey := canonicalURLKey(pageURL)
+		if seenPages[pageKey] {
+			continue
+		}
+		seenPages[pageKey] = true
+
 		if err := ctx.Err(); err != nil {
-			return Result{}, stopError(ctx, pattern, stats, err)
+			return Result{}, false, stopError(ctx, pattern, stats, err)
 		}
 
 		stats.pagesTried++
@@ -274,21 +353,21 @@ func (f Finder) Find(ctx context.Context, pattern, page string) (Result, error) 
 		if err != nil {
 			if isFatalDiscoveryError(ctx, err) {
 				if errors.Is(fatalError(ctx, err), context.DeadlineExceeded) {
-					return Result{}, stopError(ctx, pattern, stats, err)
+					return Result{}, false, stopError(ctx, pattern, stats, err)
 				}
-				return Result{}, fmt.Errorf("fetch %s: %w", pageURL, fatalError(ctx, err))
+				return Result{}, false, fmt.Errorf("fetch %s: %w", pageURL, fatalError(ctx, err))
 			}
 			stats.addReason(reasonPageFetch)
 			f.logf("page=%s reason=%s err=%v", pageURL, reasonPageFetch, err)
 			continue
 		}
 		if err := ctx.Err(); err != nil {
-			return Result{}, stopError(ctx, pattern, stats, err)
+			return Result{}, false, stopError(ctx, pattern, stats, err)
 		}
 
 		rawCandidates, err := f.collectPageCandidates(ctx, pageURL, body, stats)
 		if err != nil {
-			return Result{}, stopError(ctx, pattern, stats, err)
+			return Result{}, false, stopError(ctx, pattern, stats, err)
 		}
 
 		ranked, rejected := rankCandidates(rawCandidates, f.System, allowedPrerelease)
@@ -328,19 +407,23 @@ func (f Finder) Find(ctx context.Context, pattern, page string) (Result, error) 
 
 		for _, cand := range pageCandidates {
 			if err := ctx.Err(); err != nil {
-				return Result{}, stopError(ctx, pattern, stats, err)
+				return Result{}, false, stopError(ctx, pattern, stats, err)
 			}
 			seenCandidates[candidateIdentity(cand)] = true
 
 			res, err := f.Verify(ctx, cand, pattern)
 			if err != nil {
 				if isFatalDiscoveryError(ctx, err) {
-					return Result{}, stopError(ctx, pattern, stats, err)
+					return Result{}, false, stopError(ctx, pattern, stats, err)
 				}
 				reason := classifyVerifyError(err)
 				stats.sourcesTried++
 				if reason == reasonNoMatch {
 					stats.confirmedMiss++
+					var ve *verifyError
+					if errors.As(err, &ve) {
+						stats.addAvailablePackages(ve.available, ve.availableMore)
+					}
 				} else {
 					stats.verifyFailures++
 				}
@@ -349,7 +432,7 @@ func (f Finder) Find(ctx context.Context, pattern, page string) (Result, error) 
 				continue
 			}
 			if ctxErr := ctx.Err(); ctxErr != nil {
-				return Result{}, stopError(ctx, pattern, stats, ctxErr)
+				return Result{}, false, stopError(ctx, pattern, stats, ctxErr)
 			}
 			if len(res.Packages) == 0 {
 				stats.sourcesTried++
@@ -361,11 +444,11 @@ func (f Finder) Find(ctx context.Context, pattern, page string) (Result, error) 
 			if res.Arch == "" {
 				res.Arch = f.System.Architecture
 			}
-			return res, nil
+			return res, true, nil
 		}
 	}
 
-	return Result{}, exhaustionError(pattern, stats)
+	return Result{}, false, nil
 }
 
 func (f Finder) collectPageCandidates(ctx context.Context, pageURL string, body []byte, stats *discoveryStats) ([]Candidate, error) {
@@ -556,6 +639,31 @@ func classifyVerifyError(err error) string {
 	return reasonVerifyFail
 }
 
+func normalizePackageNames(names []string) []string {
+	var out []string
+	seen := make(map[string]bool, len(names))
+	for _, raw := range names {
+		name := strings.TrimSpace(raw)
+		if name == "" || seen[name] {
+			continue
+		}
+		seen[name] = true
+		out = append(out, name)
+	}
+	slices.Sort(out)
+	return out
+}
+
+func formatPackageSample(names []string, limit int) string {
+	if len(names) == 0 {
+		return ""
+	}
+	if len(names) <= limit {
+		return strings.Join(names, ", ")
+	}
+	return fmt.Sprintf("%s, ..., +%d more", strings.Join(names[:limit], ", "), len(names)-limit)
+}
+
 func exhaustionError(pattern string, stats *discoveryStats) error {
 	pageWord := "pages"
 	if stats.pagesTried == 1 {
@@ -566,9 +674,17 @@ func exhaustionError(pattern string, stats *discoveryStats) error {
 		sourceWord = "source"
 	}
 	reasonSummary := formatReasonCounts(stats.reasons)
+	hint := ""
+	if stats.confirmedMiss > 0 && len(stats.availablePkgs) > 0 {
+		sample := strings.Join(stats.availablePkgs, ", ")
+		if stats.availableMore {
+			sample += ", ..."
+		}
+		hint = "; available packages in verified sources include: " + sample
+	}
 	return fmt.Errorf(
-		"no repository verified package %q after checking %d %s and %d %s (confirmed misses: %d, verification failures: %d; reasons: %s); rerun with -v for details",
-		pattern, stats.pagesTried, pageWord, stats.sourcesTried, sourceWord, stats.confirmedMiss, stats.verifyFailures, reasonSummary,
+		"no repository verified package %q after checking %d %s and %d %s (confirmed misses: %d, verification failures: %d; reasons: %s)%s; rerun with -v for details",
+		pattern, stats.pagesTried, pageWord, stats.sourcesTried, sourceWord, stats.confirmedMiss, stats.verifyFailures, reasonSummary, hint,
 	)
 }
 

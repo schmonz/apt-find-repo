@@ -931,3 +931,121 @@ echo "deb [signed-by=/etc/apt/keyrings/b.gpg] https://b.example/apt noble main"<
 		}
 	})
 }
+
+func TestExtractScriptedVarsAndNonAPTExclusion(t *testing.T) {
+	ubuntuResolute := SystemInfo{OSName: "ubuntu", Codename: "resolute", Architecture: "amd64"}
+
+	t.Run("tailscale-install-script-excerpt", func(t *testing.T) {
+		script := strings.Join([]string{
+			`#!/bin/sh`,
+			`case "$APT_KEY_TYPE" in`,
+			`  legacy)`,
+			`    $CURL "https://pkgs.tailscale.com/$TRACK/$OS/$VERSION.asc" | $SUDO apt-key add -`,
+			`    $CURL "https://pkgs.tailscale.com/$TRACK/$OS/$VERSION.list" | $SUDO tee /etc/apt/sources.list.d/tailscale.list`,
+			`    ;;`,
+			`  keyring)`,
+			`    $CURL "https://pkgs.tailscale.com/$TRACK/$OS/$VERSION.noarmor.gpg" | ${SUDO} tee /usr/share/keyrings/tailscale-archive-keyring.gpg >/dev/null`,
+			`    ${CURL} "https://pkgs.tailscale.com/$TRACK/$OS/$VERSION.tailscale-keyring.list" | $SUDO tee /etc/apt/sources.list.d/tailscale.list`,
+			`    ;;`,
+			`esac`,
+			`$SUDO rpm --import "https://pkgs.tailscale.com/$TRACK/$OS/$VERSION/repo.gpg"`,
+			`$SUDO dnf config-manager --add-repo "https://pkgs.tailscale.com/$TRACK/$OS/$VERSION/tailscale.repo"`,
+			`curl -fsSL "https://pkgs.tailscale.com/$TRACK/$OS/$VERSION/repo2.gpg" | $SUDO rpm --import -`,
+		}, "\n")
+
+		groups := extract([]byte(script), ubuntuResolute)
+		if len(groups) != 1 {
+			t.Fatalf("got %d groups: %+v", len(groups), groups)
+		}
+		g := groups[0]
+		wantKeys := []string{
+			"https://pkgs.tailscale.com/stable/ubuntu/resolute.asc",
+			"https://pkgs.tailscale.com/stable/ubuntu/resolute.noarmor.gpg",
+		}
+		if !slices.Equal(g.Keys, wantKeys) {
+			t.Fatalf("keys = %v, want %v", g.Keys, wantKeys)
+		}
+		wantLists := []string{
+			"https://pkgs.tailscale.com/stable/ubuntu/resolute.list",
+			"https://pkgs.tailscale.com/stable/ubuntu/resolute.tailscale-keyring.list",
+		}
+		if !slices.Equal(g.Lists, wantLists) {
+			t.Fatalf("lists = %v, want %v", g.Lists, wantLists)
+		}
+		if got := g.keyPaths["https://pkgs.tailscale.com/stable/ubuntu/resolute.noarmor.gpg"]; !slices.Equal(got, []string{"/usr/share/keyrings/tailscale-archive-keyring.gpg"}) {
+			t.Fatalf("keyPaths = %v, want [/usr/share/keyrings/tailscale-archive-keyring.gpg]", got)
+		}
+
+		// Pair with resolute.tailscale-keyring.list and verify exact keyring pairing and RPM exclusion.
+		listBody := []byte("deb [signed-by=/usr/share/keyrings/tailscale-archive-keyring.gpg] https://pkgs.tailscale.com/stable/ubuntu resolute main\n")
+		merged := g
+		for _, child := range extract(listBody, ubuntuResolute) {
+			merged = mergeEvidence(merged, child)
+		}
+		cands, err := pair("https://tailscale.com/install.sh", merged)
+		if err != nil {
+			t.Fatalf("pair failed: %v", err)
+		}
+		if len(cands) != 1 {
+			t.Fatalf("got %d candidates: %+v", len(cands), cands)
+		}
+		c := cands[0]
+		if c.KeyURL != "https://pkgs.tailscale.com/stable/ubuntu/resolute.noarmor.gpg" ||
+			c.Source.URI != "https://pkgs.tailscale.com/stable/ubuntu" ||
+			c.Source.Suite != "resolute" ||
+			!slices.Equal(c.Source.Components, []string{"main"}) {
+			t.Fatalf("unexpected candidate: %+v", c)
+		}
+	})
+
+	t.Run("wget-var-and-non-apt-managers-and-safety", func(t *testing.T) {
+		script := strings.Join([]string{
+			`$WGET -qO- "https://example.com/key.gpg" | $SUDO tee /etc/apt/keyrings/ex.gpg >/dev/null`,
+			`${WGET} -P /etc/apt/keyrings "https://example.com/other.gpg"`,
+			`$CURL "https://evil.example/$UNKNOWN_VAR/key.gpg" | $SUDO tee /etc/apt/keyrings/evil.gpg`,
+			`$CURL "https://example.com/safe.gpg" | $SUDO tee /etc/apt/keyrings/$UNKNOWN_OUT`,
+			`$SUDO tdnf makecache https://tdnf.example/key.gpg`,
+			`${SUDO} zypper addrepo https://zypper.example/key.gpg`,
+			`$SUDO pacman -U https://pacman.example/key.gpg`,
+			`$SUDO apk add https://apk.example/key.gpg`,
+			`$SUDO brew install https://brew.example/key.gpg`,
+			`$SUDO yum install https://yum.example/key.gpg`,
+			`$SUDO echo "deb https://example.com/apt resolute main"`,
+		}, "\n")
+
+		groups := extract([]byte(script), ubuntuResolute)
+		if len(groups) != 1 {
+			t.Fatalf("got %d groups: %+v", len(groups), groups)
+		}
+		g := groups[0]
+		wantKeys := []string{
+			"https://example.com/key.gpg",
+			"https://example.com/other.gpg",
+			"https://example.com/safe.gpg",
+		}
+		if !slices.Equal(g.Keys, wantKeys) {
+			t.Fatalf("keys = %v, want %v", g.Keys, wantKeys)
+		}
+		if got := g.keyPaths["https://example.com/key.gpg"]; !slices.Equal(got, []string{"/etc/apt/keyrings/ex.gpg"}) {
+			t.Fatalf("key.gpg keyPaths = %v", got)
+		}
+		if got := g.keyPaths["https://example.com/other.gpg"]; !slices.Equal(got, []string{"/etc/apt/keyrings/other.gpg"}) {
+			t.Fatalf("other.gpg keyPaths = %v", got)
+		}
+		if got := g.keyPaths["https://example.com/safe.gpg"]; len(got) != 0 {
+			t.Fatalf("expected unresolved output path rejected, got %v", got)
+		}
+		if got := extractPipelineOutputPath([]string{`$SUDO tee /etc/apt/keyrings/out.gpg`}); got != "/etc/apt/keyrings/out.gpg" {
+			t.Fatalf("extractPipelineOutputPath($SUDO tee) = %q", got)
+		}
+		if got := extractPipelineOutputPath([]string{`${SUDO} gpg --dearmor -o /etc/apt/keyrings/out.gpg`}); got != "/etc/apt/keyrings/out.gpg" {
+			t.Fatalf("extractPipelineOutputPath(${SUDO} gpg) = %q", got)
+		}
+		if u, out := parseDownloadCommand("$CURL", []string{"$CURL", "-fsSL", "-o", "/etc/apt/keyrings/a.gpg", "https://example.com/a.gpg"}); u != "https://example.com/a.gpg" || out != "/etc/apt/keyrings/a.gpg" {
+			t.Fatalf("parseDownloadCommand($CURL) = (%q, %q)", u, out)
+		}
+		if u, out := parseDownloadCommand("${WGET}", []string{"${WGET}", "-P", "/etc/apt/keyrings", "https://example.com/b.gpg"}); u != "https://example.com/b.gpg" || out != "/etc/apt/keyrings/b.gpg" {
+			t.Fatalf("parseDownloadCommand(${WGET}) = (%q, %q)", u, out)
+		}
+	})
+}
