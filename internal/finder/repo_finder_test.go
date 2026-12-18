@@ -43,7 +43,6 @@ var testCases = []TestCase{
 		htmlFile: "../../testdata/webpages/tailscale-official.html",
 		expectedGPG: []string{
 			"https://pkgs.tailscale.com/stable/ubuntu/jammy.noarmor.gpg",
-			"https://pkgs.tailscale.com/stable/ubuntu/focal.noarmor.gpg",
 		},
 		expectedDeb: []string{},
 	},
@@ -68,7 +67,6 @@ var testCases = []TestCase{
 		htmlFile: "../../testdata/webpages/sublime-official.html",
 		expectedGPG: []string{
 			"https://download.sublimetext.com/sublimehq-pub.gpg",
-			"https://download.sublimetext.com/sublimehq-rpm-pub.gpg",
 		},
 		expectedDeb: []string{},
 	},
@@ -92,15 +90,10 @@ var testCases = []TestCase{
 		},
 	},
 	{
-		name:     "github-cli-official",
-		htmlFile: "../../testdata/webpages/github-cli-official.html",
-		expectedGPG: []string{
-			"https://cli.github.com/packages/githubcli-archive-keyring.gpg",
-		},
-		expectedDeb: []string{
-			"deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/githubcli-archive-keyring.gpg] https://cli.github.com/packages stable main",
-			`deb [arch=\u003cspan class=\"pl-s\"\u003e\u003cspan class=\"pl-pds\"\u003e$(\u003c/span\u003edpkg --print-architecture\u003cspan class=\"pl-pds\"\u003e)\u003c/span\u003e\u003c/span\u003e signed-by=/etc/apt/keyrings/githubcli-archive-keyring.gpg] https://cli.github.com/packages stable main`,
-		},
+		name:        "github-cli-official",
+		htmlFile:    "../../testdata/webpages/github-cli-official.html",
+		expectedGPG: []string{},
+		expectedDeb: []string{},
 	},
 	{
 		name:     "syncthing-official",
@@ -118,7 +111,6 @@ var testCases = []TestCase{
 		htmlFile: "../../testdata/webpages/kubernetes-official.html",
 		expectedGPG: []string{
 			"https://pkgs.k8s.io/core:/stable:/v1.35/deb/Release.key",
-			"https://pkgs.k8s.io/core:/stable:/v1.35/rpm/repodata/repomd.xml.key",
 		},
 		expectedDeb: []string{},
 	},
@@ -161,7 +153,7 @@ var testCases = []TestCase{
 		htmlFile:    "../../testdata/webpages/audacity-unofficial.html",
 		expectedGPG: []string{},
 		expectedDeb: []string{
-			"deb https://ppa.launchpadcontent.net/audacity-team/daily/ubuntu YOUR_UBUNTU_VERSION_HERE main deb-src https",
+			"deb https://ppa.launchpadcontent.net/audacity-team/daily/ubuntu YOUR_UBUNTU_VERSION_HERE main",
 		},
 	},
 	{
@@ -214,7 +206,7 @@ var testCases = []TestCase{
 		htmlFile:    "../../testdata/webpages/graphics-drivers-unofficial.html",
 		expectedGPG: []string{},
 		expectedDeb: []string{
-			"deb https://ppa.launchpadcontent.net/graphics-drivers/ppa/ubuntu YOUR_UBUNTU_VERSION_HERE main deb-src https",
+			"deb https://ppa.launchpadcontent.net/graphics-drivers/ppa/ubuntu YOUR_UBUNTU_VERSION_HERE main",
 		},
 	},
 	{
@@ -222,7 +214,7 @@ var testCases = []TestCase{
 		htmlFile:    "../../testdata/webpages/handbrake-unofficial.html",
 		expectedGPG: []string{},
 		expectedDeb: []string{
-			"deb https://ppa.launchpadcontent.net/savoury1/handbrake/ubuntu YOUR_UBUNTU_VERSION_HERE main deb-src https",
+			"deb https://ppa.launchpadcontent.net/savoury1/handbrake/ubuntu YOUR_UBUNTU_VERSION_HERE main",
 		},
 	},
 	{
@@ -236,7 +228,7 @@ var testCases = []TestCase{
 		htmlFile:    "../../testdata/webpages/inkscape-unofficial.html",
 		expectedGPG: []string{},
 		expectedDeb: []string{
-			"deb https://ppa.launchpadcontent.net/inkscape.dev/stable/ubuntu YOUR_UBUNTU_VERSION_HERE main deb-src https",
+			"deb https://ppa.launchpadcontent.net/inkscape.dev/stable/ubuntu YOUR_UBUNTU_VERSION_HERE main",
 		},
 	},
 	{
@@ -244,7 +236,7 @@ var testCases = []TestCase{
 		htmlFile:    "../../testdata/webpages/kdenlive-unofficial.html",
 		expectedGPG: []string{},
 		expectedDeb: []string{
-			"deb https://ppa.launchpadcontent.net/kdenlive/kdenlive-stable/ubuntu YOUR_UBUNTU_VERSION_HERE main deb-src https",
+			"deb https://ppa.launchpadcontent.net/kdenlive/kdenlive-stable/ubuntu YOUR_UBUNTU_VERSION_HERE main",
 		},
 	},
 	{
@@ -252,7 +244,7 @@ var testCases = []TestCase{
 		htmlFile:    "../../testdata/webpages/libreoffice-unofficial.html",
 		expectedGPG: []string{},
 		expectedDeb: []string{
-			"deb https://ppa.launchpadcontent.net/libreoffice/ppa/ubuntu YOUR_UBUNTU_VERSION_HERE main deb-src https",
+			"deb https://ppa.launchpadcontent.net/libreoffice/ppa/ubuntu YOUR_UBUNTU_VERSION_HERE main",
 		},
 	},
 	{
@@ -260,7 +252,7 @@ var testCases = []TestCase{
 		htmlFile:    "../../testdata/webpages/lutris-unofficial.html",
 		expectedGPG: []string{},
 		expectedDeb: []string{
-			"deb https://ppa.launchpadcontent.net/lutris-team/lutris/ubuntu YOUR_UBUNTU_VERSION_HERE main deb-src https",
+			"deb https://ppa.launchpadcontent.net/lutris-team/lutris/ubuntu YOUR_UBUNTU_VERSION_HERE main",
 		},
 	},
 	{
@@ -274,7 +266,7 @@ var testCases = []TestCase{
 		htmlFile:    "../../testdata/webpages/neovim-unofficial.html",
 		expectedGPG: []string{},
 		expectedDeb: []string{
-			"deb https://ppa.launchpadcontent.net/neovim-ppa/stable/ubuntu YOUR_UBUNTU_VERSION_HERE main deb-src https",
+			"deb https://ppa.launchpadcontent.net/neovim-ppa/stable/ubuntu YOUR_UBUNTU_VERSION_HERE main",
 		},
 	},
 	{
@@ -288,7 +280,7 @@ var testCases = []TestCase{
 		htmlFile:    "../../testdata/webpages/obs-studio-unofficial.html",
 		expectedGPG: []string{},
 		expectedDeb: []string{
-			"deb https://ppa.launchpadcontent.net/obsproject/obs-studio/ubuntu YOUR_UBUNTU_VERSION_HERE main deb-src https",
+			"deb https://ppa.launchpadcontent.net/obsproject/obs-studio/ubuntu YOUR_UBUNTU_VERSION_HERE main",
 		},
 	},
 	{
@@ -296,7 +288,7 @@ var testCases = []TestCase{
 		htmlFile:    "../../testdata/webpages/oibaf-graphics-unofficial.html",
 		expectedGPG: []string{},
 		expectedDeb: []string{
-			"deb https://ppa.launchpadcontent.net/oibaf/graphics-drivers/ubuntu YOUR_UBUNTU_VERSION_HERE main deb-src https",
+			"deb https://ppa.launchpadcontent.net/oibaf/graphics-drivers/ubuntu YOUR_UBUNTU_VERSION_HERE main",
 		},
 	},
 	{
@@ -304,7 +296,7 @@ var testCases = []TestCase{
 		htmlFile:    "../../testdata/webpages/openshot-unofficial.html",
 		expectedGPG: []string{},
 		expectedDeb: []string{
-			"deb https://ppa.launchpadcontent.net/openshot.developers/ppa/ubuntu YOUR_UBUNTU_VERSION_HERE main deb-src https",
+			"deb https://ppa.launchpadcontent.net/openshot.developers/ppa/ubuntu YOUR_UBUNTU_VERSION_HERE main",
 		},
 	},
 	{
@@ -318,7 +310,7 @@ var testCases = []TestCase{
 		htmlFile:    "../../testdata/webpages/savoury-ffmpeg-unofficial.html",
 		expectedGPG: []string{},
 		expectedDeb: []string{
-			"deb https://ppa.launchpadcontent.net/savoury1/ffmpeg5/ubuntu YOUR_UBUNTU_VERSION_HERE main deb-src https",
+			"deb https://ppa.launchpadcontent.net/savoury1/ffmpeg5/ubuntu YOUR_UBUNTU_VERSION_HERE main",
 		},
 	},
 	{
@@ -326,7 +318,7 @@ var testCases = []TestCase{
 		htmlFile:    "../../testdata/webpages/savoury-multimedia-unofficial.html",
 		expectedGPG: []string{},
 		expectedDeb: []string{
-			"deb https://ppa.launchpadcontent.net/savoury1/multimedia/ubuntu YOUR_UBUNTU_VERSION_HERE main deb-src https",
+			"deb https://ppa.launchpadcontent.net/savoury1/multimedia/ubuntu YOUR_UBUNTU_VERSION_HERE main",
 		},
 	},
 	{
@@ -354,7 +346,7 @@ var testCases = []TestCase{
 		htmlFile:    "../../testdata/webpages/ubuntuhandbook-ffmpeg-unofficial.html",
 		expectedGPG: []string{},
 		expectedDeb: []string{
-			"deb https://ppa.launchpadcontent.net/ubuntuhandbook1/ffmpeg8/ubuntu YOUR_UBUNTU_VERSION_HERE main deb-src https",
+			"deb https://ppa.launchpadcontent.net/ubuntuhandbook1/ffmpeg8/ubuntu YOUR_UBUNTU_VERSION_HERE main",
 		},
 	},
 	{

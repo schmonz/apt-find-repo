@@ -1,6 +1,10 @@
 package finder
 
 import (
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
 	"testing"
 )
 
@@ -80,4 +84,591 @@ func TestIsValidGPGURL(t *testing.T) {
 			}
 		})
 	}
+}
+
+func readFixture(t *testing.T, rel string) []byte {
+	t.Helper()
+	data, err := os.ReadFile(filepath.Join("../../testdata", rel))
+	if err != nil {
+		t.Fatalf("read fixture %s: %v", rel, err)
+	}
+	return data
+}
+
+func resolveAndPairGroups(t *testing.T, page string, groups []Evidence, sys SystemInfo, lists map[string][]byte) []Candidate {
+	t.Helper()
+	var out []Candidate
+	for _, g := range groups {
+		merged := g
+		for _, link := range g.Lists {
+			body, ok := lists[link]
+			if !ok {
+				continue
+			}
+			for _, child := range extract(body, sys) {
+				merged = mergeEvidence(merged, child)
+			}
+		}
+		cands, err := pair(page, merged)
+		if err != nil {
+			continue
+		}
+		out = append(out, cands...)
+	}
+	return out
+}
+
+func TestVendorInstructions(t *testing.T) {
+	ubuntuNobleArm64 := SystemInfo{OSName: "ubuntu", Codename: "noble", Architecture: "arm64"}
+	ubuntuJammyAmd64 := SystemInfo{OSName: "ubuntu", Codename: "jammy", Architecture: "amd64"}
+
+	t.Run("docker", func(t *testing.T) {
+		page := "https://docs.docker.com/engine/install/ubuntu/"
+		groups := extract(readFixture(t, "webpages/docker-official.html"), ubuntuNobleArm64)
+		cands := resolveAndPairGroups(t, page, groups, ubuntuNobleArm64, nil)
+		if len(cands) != 1 {
+			t.Fatalf("got %d candidates: %+v", len(cands), cands)
+		}
+		docker := cands[0].Source
+		if docker.URI != "https://download.docker.com/linux/ubuntu" || docker.Suite != "noble" || !slices.Equal(docker.Components, []string{"stable"}) {
+			t.Fatal(docker)
+		}
+		if cands[0].KeyURL != "https://download.docker.com/linux/ubuntu/gpg" {
+			t.Fatalf("unexpected docker key: %+v", cands[0])
+		}
+	})
+
+	t.Run("kubernetes", func(t *testing.T) {
+		page := "https://kubernetes.io/docs/tasks/tools/install-kubectl-linux/"
+		groups := extract(readFixture(t, "webpages/kubernetes-official.html"), ubuntuNobleArm64)
+		cands := resolveAndPairGroups(t, page, groups, ubuntuNobleArm64, nil)
+		if len(cands) != 1 {
+			t.Fatalf("got %d candidates: %+v", len(cands), cands)
+		}
+		kube := cands[0].Source
+		if kube.Suite != "/" || !strings.HasSuffix(kube.URI, "/deb/") {
+			t.Fatal(kube)
+		}
+		if cands[0].KeyURL != "https://pkgs.k8s.io/core:/stable:/v1.35/deb/Release.key" {
+			t.Fatalf("expected deb Release.key, got %q", cands[0].KeyURL)
+		}
+		for _, g := range groups {
+			for _, k := range g.Keys {
+				if strings.Contains(k, "/rpm/") || strings.Contains(k, "repomd") {
+					t.Fatalf("unexpected rpm key %q", k)
+				}
+			}
+		}
+	})
+
+	t.Run("brave", func(t *testing.T) {
+		page := "https://brave.com/linux/"
+		groups := extract(readFixture(t, "webpages/brave-official.html"), ubuntuNobleArm64)
+		lists := map[string][]byte{
+			"https://brave-browser-apt-release.s3.brave.com/brave-browser.sources": readFixture(t, "lists/brave-release.sources"),
+			"https://brave-browser-apt-beta.s3.brave.com/brave-browser.sources":    readFixture(t, "lists/brave-beta.sources"),
+			"https://brave-browser-apt-nightly.s3.brave.com/brave-browser.sources": readFixture(t, "lists/brave-nightly.sources"),
+		}
+		brave := resolveAndPairGroups(t, page, groups, ubuntuNobleArm64, lists)
+		if len(brave) != 3 {
+			t.Fatal(brave)
+		}
+		for _, c := range brave {
+			if !strings.HasPrefix(c.KeyURL, c.Source.URI) {
+				t.Fatal("cross-channel key", c)
+			}
+		}
+		wantOrder := []string{
+			"https://brave-browser-apt-release.s3.brave.com",
+			"https://brave-browser-apt-beta.s3.brave.com",
+			"https://brave-browser-apt-nightly.s3.brave.com",
+		}
+		var gotOrder []string
+		for _, c := range brave {
+			gotOrder = append(gotOrder, c.Source.URI)
+		}
+		if !slices.Equal(gotOrder, wantOrder) {
+			t.Fatalf("brave order = %v, want %v", gotOrder, wantOrder)
+		}
+	})
+
+	t.Run("tailscale", func(t *testing.T) {
+		page := "https://tailscale.com/download/linux"
+		groups := extract(readFixture(t, "webpages/tailscale-official.html"), ubuntuJammyAmd64)
+		var keys, links []string
+		for _, g := range groups {
+			keys = append(keys, g.Keys...)
+			links = append(links, g.Lists...)
+		}
+		wantKeys := []string{"https://pkgs.tailscale.com/stable/ubuntu/jammy.noarmor.gpg"}
+		wantLinks := []string{"https://pkgs.tailscale.com/stable/ubuntu/jammy.tailscale-keyring.list"}
+		if !slices.Equal(keys, wantKeys) {
+			t.Fatalf("tailscale keys = %v, want %v (must exclude script JSON focal)", keys, wantKeys)
+		}
+		if !slices.Equal(links, wantLinks) {
+			t.Fatalf("tailscale links = %v, want %v (must exclude script JSON focal)", links, wantLinks)
+		}
+		lists := map[string][]byte{
+			wantLinks[0]: readFixture(t, "lists/jammy.list"),
+		}
+		cands := resolveAndPairGroups(t, page, groups, ubuntuJammyAmd64, lists)
+		if len(cands) != 1 {
+			t.Fatalf("got %d candidates: %+v", len(cands), cands)
+		}
+		c := cands[0]
+		if c.KeyURL != wantKeys[0] || c.Source.URI != "https://pkgs.tailscale.com/stable/ubuntu" || c.Source.Suite != "jammy" || !slices.Equal(c.Source.Components, []string{"main"}) {
+			t.Fatalf("unexpected tailscale candidate: %+v", c)
+		}
+	})
+
+	t.Run("github-cli", func(t *testing.T) {
+		// The saved GitHub HTML stores the rendered markdown exclusively inside <script> JSON.
+		groups := extract(readFixture(t, "webpages/github-cli-official.html"), ubuntuNobleArm64)
+		if len(groups) != 0 {
+			t.Fatalf("expected no evidence from script JSON payload, got %+v", groups)
+		}
+	})
+
+	t.Run("zoom", func(t *testing.T) {
+		page := "https://mirror.mwt.me/zoom/"
+		groups := extract(readFixture(t, "webpages/zoom-unofficial.html"), ubuntuJammyAmd64)
+		cands := resolveAndPairGroups(t, page, groups, ubuntuJammyAmd64, nil)
+		if len(cands) != 2 {
+			t.Fatalf("got %d candidates: %+v", len(cands), cands)
+		}
+		const wantKey = "https://mirror.mwt.me/zoom/gpgkey"
+		if cands[0].KeyURL != wantKey || cands[0].Source.URI != "https://mirror.mwt.me/zoom/deb" || cands[0].Source.Suite != "any" || !slices.Equal(cands[0].Source.Components, []string{"main"}) {
+			t.Fatalf("unexpected zoom candidate[0]: %+v", cands[0])
+		}
+		if cands[1].KeyURL != wantKey || cands[1].Source.URI != "https://mirror.mwt.me/rstudio/deb/jammy" || cands[1].Source.Suite != "jammy" || !slices.Equal(cands[1].Source.Components, []string{"main"}) {
+			t.Fatalf("unexpected zoom candidate[1]: %+v", cands[1])
+		}
+	})
+
+	t.Run("jetbrains", func(t *testing.T) {
+		page := "https://github.com/JonasGroeger/jetbrains-ppa"
+		groups := extract(readFixture(t, "webpages/jetbrains-unofficial.html"), ubuntuNobleArm64)
+		cands := resolveAndPairGroups(t, page, groups, ubuntuNobleArm64, nil)
+		if len(cands) == 0 {
+			t.Fatalf("expected jetbrains candidates, got none from groups %+v", groups)
+		}
+		const wantKey = "https://s3.eu-central-1.amazonaws.com/jetbrains-ppa/0xA6E8698A.pub.asc"
+		const wantURI = "http://jetbrains-ppa.s3-website.eu-central-1.amazonaws.com"
+		for _, c := range cands {
+			if c.KeyURL != wantKey || c.Source.URI != wantURI || c.Source.Suite != "any" || !slices.Equal(c.Source.Components, []string{"main"}) {
+				t.Fatalf("unexpected jetbrains candidate: %+v", c)
+			}
+		}
+
+		// Explicit cross-host unique group without download path metadata.
+		manual := Evidence{
+			Keys: []string{wantKey},
+			Sources: []Source{{
+				URI:        wantURI,
+				Suite:      "any",
+				Components: []string{"main"},
+			}},
+		}
+		paired, err := pair(page, manual)
+		if err != nil {
+			t.Fatalf("pair cross-host failed: %v", err)
+		}
+		if len(paired) != 1 || paired[0].KeyURL != wantKey || paired[0].Source.URI != wantURI {
+			t.Fatalf("unexpected cross-host pair: %+v", paired)
+		}
+	})
+
+	t.Run("sublime-echo-newlines", func(t *testing.T) {
+		page := "https://www.sublimetext.com/docs/linux_repositories.html"
+		groups := extract(readFixture(t, "webpages/sublime-official.html"), ubuntuNobleArm64)
+		cands := resolveAndPairGroups(t, page, groups, ubuntuNobleArm64, nil)
+		if len(cands) != 2 {
+			t.Fatalf("got %d candidates: %+v", len(cands), cands)
+		}
+		if cands[0].Source.Suite != "apt/stable/" || cands[1].Source.Suite != "apt/dev/" {
+			t.Fatalf("unexpected sublime suites: %+v", cands)
+		}
+		for _, c := range cands {
+			if c.KeyURL != "https://download.sublimetext.com/sublimehq-pub.gpg" {
+				t.Fatalf("unexpected sublime key: %+v", c)
+			}
+		}
+	})
+}
+
+func TestExtractTemplatesAndSafety(t *testing.T) {
+	sys := SystemInfo{OSName: "ubuntu", Codename: "noble", Architecture: "arm64"}
+
+	t.Run("known-templates", func(t *testing.T) {
+		snippet := strings.Join([]string{
+			`curl -fsSL https://example.com/$OS/$VERSION/$TRACK/key.gpg -o /etc/apt/keyrings/example.gpg`,
+			`echo "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/example.gpg] https://example.com/${OS}/${TRACK} ` + "`lsb_release -cs`" + ` main" | sudo tee /etc/apt/sources.list.d/example.list`,
+			`echo "deb [arch=` + "`dpkg --print-architecture`" + `] https://example2.com/$OS/${VERSION} $(lsb_release -cs) ${TRACK}"`,
+			`sudo tee /etc/apt/sources.list.d/docker.sources <<EOF`,
+			`Types: deb`,
+			`URIs: https://download.example.com/linux/$OS`,
+			`Suites: $(. /etc/os-release && echo "${UBUNTU_CODENAME:-$VERSION_CODENAME}")`,
+			`Components: $TRACK`,
+			`Signed-By: /etc/apt/keyrings/example.gpg`,
+			`EOF`,
+		}, "\n")
+
+		groups := extract([]byte(snippet), sys)
+		if len(groups) != 1 {
+			t.Fatalf("got %d groups: %+v", len(groups), groups)
+		}
+		g := groups[0]
+		if !slices.Equal(g.Keys, []string{"https://example.com/ubuntu/noble/stable/key.gpg"}) {
+			t.Fatalf("keys = %v", g.Keys)
+		}
+		wantSources := []Source{
+			{URI: "https://example.com/ubuntu/stable", Suite: "noble", Components: []string{"main"}, Architectures: []string{"arm64"}},
+			{URI: "https://example2.com/ubuntu/noble", Suite: "noble", Components: []string{"stable"}, Architectures: []string{"arm64"}},
+			{URI: "https://download.example.com/linux/ubuntu", Suite: "noble", Components: []string{"stable"}},
+		}
+		if len(g.Sources) != len(wantSources) {
+			t.Fatalf("got %d sources: %+v", len(g.Sources), g.Sources)
+		}
+		for i, want := range wantSources {
+			got := g.Sources[i]
+			if got.URI != want.URI || got.Suite != want.Suite || !slices.Equal(got.Components, want.Components) || !slices.Equal(got.Architectures, want.Architectures) {
+				t.Fatalf("source[%d] = %+v, want %+v", i, got, want)
+			}
+		}
+	})
+
+	t.Run("continuations-and-echo-newlines", func(t *testing.T) {
+		snippet := "curl -fsSL https://example.com/key.gpg \\\n  -o /etc/apt/keyrings/ex.gpg\n" +
+			"echo -e 'Types: deb\\nURIs: https://example.com/apt\\nSuites: noble\\nComponents: main\\nSigned-By: /etc/apt/keyrings/ex.gpg' | sudo tee /etc/apt/sources.list.d/ex.sources\n"
+		groups := extract([]byte(snippet), sys)
+		if len(groups) != 1 {
+			t.Fatalf("got %d groups: %+v", len(groups), groups)
+		}
+		cands, err := pair("https://example.com", groups[0])
+		if err != nil {
+			t.Fatalf("pair failed: %v", err)
+		}
+		if len(cands) != 1 || cands[0].KeyURL != "https://example.com/key.gpg" || cands[0].Source.URI != "https://example.com/apt" || cands[0].Source.Suite != "noble" {
+			t.Fatalf("unexpected candidates: %+v", cands)
+		}
+	})
+
+	t.Run("unknown-variable-and-command-substitution", func(t *testing.T) {
+		marker := filepath.Join(t.TempDir(), "should-not-exist")
+		script := strings.Join([]string{
+			"#!/bin/sh",
+			`curl -fsSL https://evil.example/$UNKNOWN_VAR/key.gpg -o /etc/apt/keyrings/evil.gpg`,
+			`echo "deb https://evil.example/${UNKNOWN_VAR} $(touch ` + marker + `) main" | sudo tee /etc/apt/sources.list.d/evil.list`,
+			`echo "deb https://evil.example/` + "`touch " + marker + "`" + ` noble main" | sudo tee /etc/apt/sources.list.d/evil2.list`,
+			`echo "deb https://evil.example/repo $TRACKING main"`,
+		}, "\n")
+
+		groups := extract([]byte(script), sys)
+		cands := resolveAndPairGroups(t, "https://evil.example/install.sh", groups, sys, nil)
+		if len(cands) != 0 {
+			t.Fatalf("expected no candidates from unsafe script, got %+v", cands)
+		}
+		if _, err := os.Stat(marker); !os.IsNotExist(err) {
+			t.Fatalf("command substitution had side effect: marker stat err = %v", err)
+		}
+		for _, g := range groups {
+			if len(g.Keys) != 0 || len(g.Sources) != 0 || len(g.Lists) != 0 {
+				t.Fatalf("expected unsafe evidence to be rejected, got %+v", g)
+			}
+		}
+	})
+
+	t.Run("linked-list-scoped-to-parent-group", func(t *testing.T) {
+		html := `<html><body>
+			<section id="a">
+				<pre>curl -fsSLo /usr/share/keyrings/a.gpg https://a.example/a.gpg
+curl -fsSLo /etc/apt/sources.list.d/a.list https://a.example/a.list</pre>
+			</section>
+			<section id="b">
+				<pre>curl -fsSLo /usr/share/keyrings/b.gpg https://b.example/b.gpg
+curl -fsSLo /etc/apt/sources.list.d/b.list https://b.example/b.list</pre>
+			</section>
+		</body></html>`
+		groups := extract([]byte(html), sys)
+		if len(groups) != 2 {
+			t.Fatalf("got %d groups: %+v", len(groups), groups)
+		}
+		lists := map[string][]byte{
+			"https://a.example/a.list": []byte("deb https://a.example/apt noble main\n"),
+			"https://b.example/b.list": []byte("deb https://b.example/apt noble main\n"),
+		}
+		cands := resolveAndPairGroups(t, "https://example.com", groups, sys, lists)
+		if len(cands) != 2 {
+			t.Fatalf("got %d candidates: %+v", len(cands), cands)
+		}
+		if cands[0].KeyURL != "https://a.example/a.gpg" || cands[0].Source.URI != "https://a.example/apt" {
+			t.Fatalf("candidate[0] cross-paired: %+v", cands[0])
+		}
+		if cands[1].KeyURL != "https://b.example/b.gpg" || cands[1].Source.URI != "https://b.example/apt" {
+			t.Fatalf("candidate[1] cross-paired: %+v", cands[1])
+		}
+	})
+}
+
+func TestPairRules(t *testing.T) {
+	page := "https://example.com/install"
+
+	t.Run("explicit-local-key-filename", func(t *testing.T) {
+		snippet := strings.Join([]string{
+			`curl -fsSL https://cdn.example/keys/one.gpg -o /etc/apt/keyrings/one.gpg`,
+			`curl -fsSL https://cdn.example/keys/two.gpg -o /etc/apt/keyrings/two.gpg`,
+			`echo "deb [signed-by=/etc/apt/keyrings/two.gpg] https://cdn.example/repo-alpha noble main"`,
+			`echo "deb [signed-by=/etc/apt/keyrings/one.gpg] https://cdn.example/repo-beta noble main"`,
+		}, "\n")
+		groups := extract([]byte(snippet), SystemInfo{OSName: "ubuntu", Codename: "noble", Architecture: "amd64"})
+		if len(groups) != 1 {
+			t.Fatalf("got %d groups: %+v", len(groups), groups)
+		}
+		cands, err := pair(page, groups[0])
+		if err != nil {
+			t.Fatalf("pair failed: %v", err)
+		}
+		if len(cands) != 2 {
+			t.Fatalf("got %d candidates: %+v", len(cands), cands)
+		}
+		if cands[0].Source.URI != "https://cdn.example/repo-alpha" || cands[0].KeyURL != "https://cdn.example/keys/two.gpg" {
+			t.Fatalf("candidate[0] = %+v", cands[0])
+		}
+		if cands[1].Source.URI != "https://cdn.example/repo-beta" || cands[1].KeyURL != "https://cdn.example/keys/one.gpg" {
+			t.Fatalf("candidate[1] = %+v", cands[1])
+		}
+	})
+
+	t.Run("skip-mismatched-local-key-filename", func(t *testing.T) {
+		snippet := strings.Join([]string{
+			`curl -fsSL https://example.com/a.gpg -o /etc/apt/keyrings/a.gpg`,
+			`echo "deb [signed-by=/etc/apt/keyrings/b.gpg] https://example.com/apt noble main"`,
+		}, "\n")
+		groups := extract([]byte(snippet), SystemInfo{OSName: "ubuntu", Codename: "noble", Architecture: "amd64"})
+		cands, err := pair(page, groups[0])
+		if err == nil || len(cands) != 0 {
+			t.Fatalf("expected mismatch error and no candidates, got %+v, err=%v", cands, err)
+		}
+	})
+
+	t.Run("unique-host-path-prefix", func(t *testing.T) {
+		group := Evidence{
+			Keys: []string{
+				"https://dl.example.com/release/key.gpg",
+				"https://dl.example.com/nightly/key.gpg",
+			},
+			Sources: []Source{
+				{URI: "https://dl.example.com/release/deb", Suite: "stable", Components: []string{"main"}},
+				{URI: "https://dl.example.com/nightly/deb", Suite: "stable", Components: []string{"main"}},
+			},
+		}
+		cands, err := pair(page, group)
+		if err != nil {
+			t.Fatalf("pair failed: %v", err)
+		}
+		if len(cands) != 2 {
+			t.Fatalf("got %d candidates: %+v", len(cands), cands)
+		}
+		if cands[0].KeyURL != group.Keys[0] || cands[1].KeyURL != group.Keys[1] {
+			t.Fatalf("wrong path matches: %+v", cands)
+		}
+	})
+
+	t.Run("unique-host-suite-match", func(t *testing.T) {
+		group := Evidence{
+			Keys: []string{
+				"https://pkgs.example.com/ubuntu/jammy.gpg",
+				"https://pkgs.example.com/ubuntu/noble.gpg",
+			},
+			Sources: []Source{
+				{URI: "https://pkgs.example.com/ubuntu", Suite: "noble", Components: []string{"main"}},
+				{URI: "https://pkgs.example.com/ubuntu", Suite: "jammy", Components: []string{"main"}},
+			},
+		}
+		cands, err := pair(page, group)
+		if err != nil {
+			t.Fatalf("pair failed: %v", err)
+		}
+		if len(cands) != 2 {
+			t.Fatalf("got %d candidates: %+v", len(cands), cands)
+		}
+		if cands[0].KeyURL != group.Keys[1] || cands[1].KeyURL != group.Keys[0] {
+			t.Fatalf("wrong suite matches in encounter order: %+v", cands)
+		}
+	})
+
+	t.Run("skip-ambiguous-retain-valid-group", func(t *testing.T) {
+		ambig := Evidence{
+			Keys: []string{
+				"https://ambig.example/key1.gpg",
+				"https://ambig.example/key2.gpg",
+			},
+			Sources: []Source{
+				{URI: "https://ambig.example/apt", Suite: "stable", Components: []string{"main"}},
+			},
+		}
+		valid := Evidence{
+			Keys: []string{"https://good.example/key.gpg"},
+			Sources: []Source{
+				{URI: "https://good.example/apt", Suite: "stable", Components: []string{"main"}},
+			},
+		}
+		cands := resolveAndPairGroups(t, page, []Evidence{ambig, valid}, SystemInfo{}, nil)
+		if len(cands) != 1 || cands[0].KeyURL != "https://good.example/key.gpg" {
+			t.Fatalf("expected only valid group candidate, got %+v", cands)
+		}
+	})
+
+	t.Run("skip-ambiguous-cross-host-multi-source", func(t *testing.T) {
+		group := Evidence{
+			Keys: []string{"https://keys.example/key.gpg"},
+			Sources: []Source{
+				{URI: "https://a.example/apt", Suite: "stable", Components: []string{"main"}},
+				{URI: "https://b.example/apt", Suite: "stable", Components: []string{"main"}},
+			},
+		}
+		cands, err := pair(page, group)
+		if err == nil || len(cands) != 0 {
+			t.Fatalf("expected ambiguous cross-host error, got %+v, err=%v", cands, err)
+		}
+	})
+
+	t.Run("mixed-keypaths-excludes-contradicting-key", func(t *testing.T) {
+		src := Source{URI: "https://example.com/apt", Suite: "noble", Components: []string{"main"}}
+		sameHostGroup := Evidence{
+			Keys: []string{
+				"https://example.com/a.gpg",
+				"https://example.com/b.gpg",
+			},
+			Sources: []Source{src},
+			keyPaths: map[string][]string{
+				"https://example.com/a.gpg": {"/etc/apt/keyrings/a.gpg"},
+			},
+			sourceKeys: map[string]string{
+				sourceIdentity(src): "/etc/apt/keyrings/b.gpg",
+			},
+		}
+		cands, err := pair(page, sameHostGroup)
+		if err != nil {
+			t.Fatalf("pair failed: %v", err)
+		}
+		if len(cands) != 1 || cands[0].KeyURL != "https://example.com/b.gpg" {
+			t.Fatalf("expected unpathed same-host key b.gpg, got %+v", cands)
+		}
+
+		// Contradicting same-host key must not match, and unrelated unpathed cross-host key must not be forced.
+		crossHostGroup := Evidence{
+			Keys: []string{
+				"https://example.com/a.gpg",
+				"https://other.example/unrelated.gpg",
+			},
+			Sources: []Source{src},
+			keyPaths: map[string][]string{
+				"https://example.com/a.gpg": {"/etc/apt/keyrings/a.gpg"},
+			},
+			sourceKeys: map[string]string{
+				sourceIdentity(src): "/etc/apt/keyrings/b.gpg",
+			},
+		}
+		cands, err = pair(page, crossHostGroup)
+		if err == nil || len(cands) != 0 {
+			t.Fatalf("expected contradiction rejection, got %+v, err=%v", cands, err)
+		}
+	})
+}
+
+func TestExtractDeb822LeadingFieldsAndFDRedirects(t *testing.T) {
+	sys := SystemInfo{OSName: "ubuntu", Codename: "noble", Architecture: "amd64"}
+
+	t.Run("standalone-deb822-leading-enabled-or-uris", func(t *testing.T) {
+		doc := strings.Join([]string{
+			"Enabled: yes",
+			"Types: deb",
+			"URIs: https://enabled.example/apt",
+			"Suites: noble",
+			"Components: main",
+			"",
+			"URIs: https://uris-first.example/apt",
+			"Types: deb",
+			"Suites: noble",
+			"Components: main",
+			"Signed-By: /etc/apt/keyrings/uris-first.gpg",
+			"",
+			"X-Repolib-Name: Example",
+			"Types: deb",
+			"URIs: https://repolib.example/apt",
+			"Suites: noble",
+			"Components: main",
+			"curl -fsSL https://repolib.example/key.gpg -o /etc/apt/keyrings/repolib.gpg",
+		}, "\n")
+
+		groups := extract([]byte(doc), sys)
+		if len(groups) != 1 {
+			t.Fatalf("got %d groups: %+v", len(groups), groups)
+		}
+		g := groups[0]
+		wantURIs := []string{
+			"https://enabled.example/apt",
+			"https://uris-first.example/apt",
+			"https://repolib.example/apt",
+		}
+		if len(g.Sources) != len(wantURIs) {
+			t.Fatalf("got %d sources: %+v", len(g.Sources), g.Sources)
+		}
+		for i, want := range wantURIs {
+			if g.Sources[i].URI != want || g.Sources[i].Suite != "noble" || !slices.Equal(g.Sources[i].Components, []string{"main"}) {
+				t.Fatalf("source[%d] = %+v, want URI %s", i, g.Sources[i], want)
+			}
+		}
+		if !slices.Equal(g.Keys, []string{"https://repolib.example/key.gpg"}) {
+			t.Fatalf("expected following curl key to be parsed, got keys=%v", g.Keys)
+		}
+	})
+
+	t.Run("fd-redirections-preserve-keypath-and-deb-components", func(t *testing.T) {
+		cases := []struct {
+			name    string
+			snippet string
+		}{
+			{
+				name: "curl-and-echo-with-2-to-1",
+				snippet: strings.Join([]string{
+					`curl -fsSL https://example.com/key.gpg >/etc/apt/keyrings/ex.gpg 2>&1`,
+					`echo "deb [signed-by=/etc/apt/keyrings/ex.gpg] https://example.com/apt noble main" 2>&1`,
+				}, "\n"),
+			},
+			{
+				name: "curl-and-echo-with-2-to-dev-null",
+				snippet: strings.Join([]string{
+					`curl -fsSL https://example.com/key.gpg >/etc/apt/keyrings/ex.gpg 2>/dev/null`,
+					`echo "deb [signed-by=/etc/apt/keyrings/ex.gpg] https://example.com/apt noble main" 2>/dev/null`,
+				}, "\n"),
+			},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				groups := extract([]byte(tc.snippet), sys)
+				if len(groups) != 1 {
+					t.Fatalf("got %d groups: %+v", len(groups), groups)
+				}
+				g := groups[0]
+				if got := g.keyPaths["https://example.com/key.gpg"]; !slices.Equal(got, []string{"/etc/apt/keyrings/ex.gpg"}) {
+					t.Fatalf("keyPaths = %v, want [/etc/apt/keyrings/ex.gpg]", got)
+				}
+				cands, err := pair("https://example.com", g)
+				if err != nil {
+					t.Fatalf("pair failed: %v", err)
+				}
+				if len(cands) != 1 {
+					t.Fatalf("got %d candidates: %+v", len(cands), cands)
+				}
+				if cands[0].KeyURL != "https://example.com/key.gpg" {
+					t.Fatalf("unexpected key: %+v", cands[0])
+				}
+				if !slices.Equal(cands[0].Source.Components, []string{"main"}) {
+					t.Fatalf("components = %v, want [main]", cands[0].Source.Components)
+				}
+			})
+		}
+	})
 }

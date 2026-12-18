@@ -4,12 +4,196 @@ import (
 	"fmt"
 	"net/url"
 	"os"
+	"path"
 	"path/filepath"
 	"regexp"
 	"slices"
 	"sort"
 	"strings"
 )
+
+// Candidate represents one paired signing key and structured APT source from a page.
+type Candidate struct {
+	Page        string
+	KeyURL      string
+	Fingerprint string
+	Fallback    string
+	Source      Source
+}
+
+// pair matches signing keys to structured sources within one instruction group,
+// preserving source encounter order and skipping ambiguous entries.
+func pair(page string, group Evidence) ([]Candidate, error) {
+	keys := dedupPreserveOrder(group.Keys)
+	if len(keys) == 0 || len(group.Sources) == 0 {
+		return nil, fmt.Errorf("no keys or sources found")
+	}
+
+	var candidates []Candidate
+	seen := make(map[string]bool)
+
+	for _, src := range group.Sources {
+		keyURL, ok := matchSourceKey(src, keys, group)
+		if !ok {
+			continue
+		}
+		cand := Candidate{
+			Page:   page,
+			KeyURL: keyURL,
+			Source: src,
+		}
+		id := keyURL + "\x00" + sourceIdentity(src)
+		if !seen[id] {
+			seen[id] = true
+			candidates = append(candidates, cand)
+		}
+	}
+
+	if len(candidates) == 0 {
+		return nil, fmt.Errorf("no unambiguous key/source pairs found")
+	}
+	return candidates, nil
+}
+
+func matchSourceKey(src Source, keys []string, group Evidence) (string, bool) {
+	// 1. Explicit local key filename match when recorded from download commands.
+	signedBy := ""
+	if group.sourceKeys != nil {
+		signedBy = group.sourceKeys[sourceIdentity(src)]
+	}
+	candidateKeys := keys
+	if signedBy != "" {
+		target := path.Clean(signedBy)
+		var exact []string
+		for _, k := range keys {
+			for _, p := range group.keyPaths[k] {
+				if path.Clean(p) == target {
+					exact = append(exact, k)
+					break
+				}
+			}
+		}
+		if len(exact) == 1 {
+			return exact[0], true
+		}
+		if len(exact) > 1 {
+			return "", false
+		}
+		// Exclude keys whose recorded download path explicitly contradicts signedBy.
+		var unpathed []string
+		for _, k := range keys {
+			if len(group.keyPaths[k]) == 0 {
+				unpathed = append(unpathed, k)
+			}
+		}
+		if len(unpathed) == 0 {
+			return "", false
+		}
+		candidateKeys = unpathed
+	}
+
+	// 2. Host match, refined by unique path prefix or suite token match.
+	keyURL, sameHostCount, ok := matchKeyByHostAndPathOrSuite(src, candidateKeys)
+	if ok {
+		return keyURL, true
+	}
+	if sameHostCount > 0 {
+		return "", false
+	}
+
+	// 3. Unique cross-host pair in a single instruction group (e.g. JetBrains).
+	if len(keys) == 1 && len(candidateKeys) == 1 && len(group.Sources) == 1 {
+		return candidateKeys[0], true
+	}
+	return "", false
+}
+
+func matchKeyByHostAndPathOrSuite(src Source, keys []string) (string, int, bool) {
+	su, err := url.Parse(src.URI)
+	if err != nil {
+		return "", 0, false
+	}
+	srcHost := strings.ToLower(su.Hostname())
+	var sameHost []*url.URL
+	var sameHostRaw []string
+	for _, k := range keys {
+		ku, err := url.Parse(k)
+		if err != nil {
+			continue
+		}
+		if strings.ToLower(ku.Hostname()) == srcHost {
+			sameHost = append(sameHost, ku)
+			sameHostRaw = append(sameHostRaw, k)
+		}
+	}
+	if len(sameHost) == 0 {
+		return "", 0, false
+	}
+	if len(sameHost) == 1 {
+		return sameHostRaw[0], 1, true
+	}
+
+	// Unique longest shared directory path prefix.
+	srcDir := pathDirPrefix(su.Path)
+	bestLen := 0
+	bestIdx := -1
+	tie := false
+	for i, ku := range sameHost {
+		shared := sharedPathPrefixLen(srcDir, pathDirPrefix(ku.Path))
+		if shared > bestLen {
+			bestLen = shared
+			bestIdx = i
+			tie = false
+		} else if shared == bestLen && shared > 0 {
+			tie = true
+		}
+	}
+	if bestLen > 0 && !tie {
+		return sameHostRaw[bestIdx], len(sameHost), true
+	}
+
+	// Unique suite segment match.
+	if src.Suite != "" && src.Suite != "/" && src.Suite != "./" {
+		var suiteMatches []string
+		for i, ku := range sameHost {
+			if pathContainsSuiteToken(ku.Path, src.Suite) {
+				suiteMatches = append(suiteMatches, sameHostRaw[i])
+			}
+		}
+		if len(suiteMatches) == 1 {
+			return suiteMatches[0], len(sameHost), true
+		}
+	}
+
+	return "", len(sameHost), false
+}
+
+func pathDirPrefix(p string) []string {
+	clean := strings.Trim(path.Clean("/"+p), "/")
+	if clean == "" {
+		return nil
+	}
+	return strings.Split(clean, "/")
+}
+
+func sharedPathPrefixLen(a, b []string) int {
+	n := len(a)
+	if len(b) < n {
+		n = len(b)
+	}
+	i := 0
+	for i < n && a[i] == b[i] {
+		i++
+	}
+	return i
+}
+
+func pathContainsSuiteToken(keyPath, suite string) bool {
+	parts := strings.FieldsFunc(strings.ToLower(keyPath), func(r rune) bool {
+		return r == '/' || r == '.' || r == '-' || r == '_'
+	})
+	return slices.Contains(parts, strings.ToLower(suite))
+}
 
 // Match represents a paired GPG key and deb source line
 type Match struct {
