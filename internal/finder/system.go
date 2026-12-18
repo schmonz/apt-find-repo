@@ -190,13 +190,9 @@ func IsUbuntuLTS(codename string) bool {
 }
 
 // GetNearestPastLTS returns the nearest past LTS release for non-LTS Ubuntu releases.
-// It returns "resolute" for "resolute" and empty string for other LTS or unknown codenames.
+// It returns empty string for LTS or unknown codenames.
 func GetNearestPastLTS(codename string) string {
 	codename = strings.ToLower(codename)
-
-	if codename == "resolute" {
-		return "resolute"
-	}
 
 	// If already LTS, no fallback needed
 	if IsUbuntuLTS(codename) {

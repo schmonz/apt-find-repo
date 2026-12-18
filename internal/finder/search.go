@@ -19,6 +19,16 @@ const (
 	ddgrResultCount  = "25"
 )
 
+var errSearchRateLimited = errors.New("rate-limited")
+
+func isSearchRateLimited(detail string) bool {
+	lower := strings.ToLower(detail)
+	return strings.Contains(lower, "http error 202") ||
+		strings.Contains(lower, "http error 429") ||
+		strings.Contains(lower, "429") ||
+		strings.Contains(lower, "rate")
+}
+
 type excludedRule struct {
 	host       string
 	pathPrefix string
@@ -167,6 +177,9 @@ func runSearch(ctx context.Context, pattern, suffix string) ([]string, error) {
 		}
 		msg := strings.TrimSpace(stderr.String())
 		if msg != "" {
+			if isSearchRateLimited(msg) {
+				return nil, fmt.Errorf("ddgr search failed (%w): %w: %s", errSearchRateLimited, err, msg)
+			}
 			return nil, fmt.Errorf("ddgr search failed: %w: %s", err, msg)
 		}
 		return nil, fmt.Errorf("ddgr search failed: %w", err)
@@ -177,6 +190,12 @@ func runSearch(ctx context.Context, pattern, suffix string) ([]string, error) {
 		return nil, err
 	}
 	if len(urls) == 0 {
+		if detail := strings.TrimSpace(stderr.String()); detail != "" {
+			if isSearchRateLimited(detail) {
+				return nil, fmt.Errorf("ddgr search failed (%w): %s (try again later or pass an explicit URL)", errSearchRateLimited, detail)
+			}
+			return nil, fmt.Errorf("ddgr search failed: %s (try again later or pass an explicit URL)", detail)
+		}
 		return nil, fmt.Errorf("no candidate URLs found for %q", term)
 	}
 	return urls, nil

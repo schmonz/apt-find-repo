@@ -1,0 +1,15 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Download Helium (synthetic fixture)</title></head>
+<body>
+  <main>
+    <section>
+      <pre>dnf copr enable imput/helium</pre>
+    </section>
+    <section>
+      <pre>curl -fsSL https://raw.githubusercontent.com/imputnet/helium-linux/main/pubkey.asc | sudo gpg --dearmor -o /usr/share/keyrings/helium.gpg
+echo "deb [signed-by=/usr/share/keyrings/helium.gpg] https://pkg.helium.computer/deb stable main" | sudo tee /etc/apt/sources.list.d/helium.list</pre>
+    </section>
+  </main>
+</body>
+</html>

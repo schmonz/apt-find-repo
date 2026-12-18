@@ -201,8 +201,8 @@ func TestIsUbuntuLTS(t *testing.T) {
 			t.Errorf("IsUbuntuLTS(%q) = true, want false", codename)
 		}
 	}
-	if got := GetNearestPastLTS("resolute"); got != "resolute" {
-		t.Errorf("GetNearestPastLTS(resolute) = %q, want resolute", got)
+	if got := GetNearestPastLTS("resolute"); got != "" {
+		t.Errorf("GetNearestPastLTS(resolute) = %q, want empty", got)
 	}
 	if got := GetNearestPastLTS("questing"); got != "noble" {
 		t.Errorf("GetNearestPastLTS(questing) = %q, want noble", got)

@@ -299,5 +299,68 @@
     "expected_logs": [
       "source=https://download.docker.com/linux/ubuntu suite=noble reason=no matching package"
     ]
+  },
+  {
+    "name": "tailscale-resolute-via-install-script",
+    "synthetic": true,
+    "page_url": "https://tailscale.com/docs/install/linux",
+    "page_file": "webpages/tailscale-docs.html",
+    "page_source": "synthetic HTML",
+    "target": { "OSName": "ubuntu", "Codename": "resolute", "Architecture": "amd64" },
+    "os_release": "ID=linuxmint\nVERSION_CODENAME=adrien\nUBUNTU_CODENAME=resolute\n",
+    "query": "tailscale",
+    "linked_responses": {
+      "https://tailscale.com/install.sh": "scripts/tailscale-install.sh",
+      "https://pkgs.tailscale.com/stable/ubuntu/resolute.tailscale-keyring.list": "lists/resolute.list"
+    },
+    "synthetic_links": {
+      "https://pkgs.tailscale.com/stable/ubuntu/resolute.list": "# synthetic legacy list stub: keyring list supplies the signed-by source\n"
+    },
+    "available_packages": {
+      "https://pkgs.tailscale.com/stable/ubuntu|resolute": ["tailscale", "tailscale-archive-keyring"]
+    },
+    "packages_source": "synthetic",
+    "evidence_note": "Synthetic HTML page, synthetic install.sh excerpt (legacy+keyring+rpm), synthetic resolute.list, and synthetic downstream package list; Mint 27 (adrien) resolves to ubuntu/resolute.",
+    "expected_uri": "https://pkgs.tailscale.com/stable/ubuntu",
+    "expected_suite": "resolute",
+    "expected_key_url": "https://pkgs.tailscale.com/stable/ubuntu/resolute.noarmor.gpg",
+    "expected_package": "tailscale"
+  },
+  {
+    "name": "helium-bin-match",
+    "synthetic": true,
+    "page_url": "https://helium.computer/download",
+    "page_file": "webpages/helium-download.html",
+    "page_source": "synthetic HTML",
+    "target": { "OSName": "ubuntu", "Codename": "noble", "Architecture": "amd64" },
+    "query": "helium*",
+    "available_packages": {
+      "https://pkg.helium.computer/deb|stable": ["helium-bin"]
+    },
+    "packages_source": "synthetic",
+    "evidence_note": "Synthetic HTML representing helium.computer/download (including dnf copr noise) with synthetic downstream package list supplying helium-bin.",
+    "expected_uri": "https://pkg.helium.computer/deb",
+    "expected_suite": "stable",
+    "expected_key_url": "https://raw.githubusercontent.com/imputnet/helium-linux/main/pubkey.asc",
+    "expected_package": "helium-bin"
+  },
+  {
+    "name": "helium-browser-miss-hints-available",
+    "synthetic": true,
+    "page_url": "https://helium.computer/download",
+    "page_file": "webpages/helium-download.html",
+    "page_source": "synthetic HTML",
+    "target": { "OSName": "ubuntu", "Codename": "noble", "Architecture": "amd64" },
+    "query": "helium-browser*",
+    "available_packages": {
+      "https://pkg.helium.computer/deb|stable": ["helium-bin"]
+    },
+    "packages_source": "synthetic",
+    "evidence_note": "Synthetic HTML representing helium.computer/download with synthetic downstream package list supplying helium-bin only; verifies confirmed miss hints at helium-bin.",
+    "expected_error": "no matching package",
+    "expected_error_contains": ["helium-bin"],
+    "expected_logs": [
+      "source=https://pkg.helium.computer/deb suite=stable reason=no matching package"
+    ]
   }
 ]

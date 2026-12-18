@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net"
 	"net/http"
@@ -17,26 +18,28 @@ import (
 )
 
 type discoveryCase struct {
-	Name              string              `json:"name"`
-	PageURL           string              `json:"page_url"`
-	PageFile          string              `json:"page_file,omitempty"`
-	PageHTML          string              `json:"page_html,omitempty"`
-	PageSource        string              `json:"page_source,omitempty"`
-	Target            SystemInfo          `json:"target"`
-	OSRelease         string              `json:"os_release,omitempty"`
-	Query             string              `json:"query"`
-	LinkedResponses   map[string]string   `json:"linked_responses,omitempty"`
-	SyntheticLinks    map[string]string   `json:"synthetic_links,omitempty"`
-	AvailablePackages map[string][]string `json:"available_packages,omitempty"`
-	PackageFiles      map[string]string   `json:"package_files,omitempty"`
-	PackagesSource    string              `json:"packages_source,omitempty"`
-	EvidenceNote      string              `json:"evidence_note,omitempty"`
-	ExpectedURI       string              `json:"expected_uri,omitempty"`
-	ExpectedSuite     string              `json:"expected_suite,omitempty"`
-	ExpectedKeyURL    string              `json:"expected_key_url,omitempty"`
-	ExpectedPackage   string              `json:"expected_package,omitempty"`
-	ExpectedError     string              `json:"expected_error,omitempty"`
-	ExpectedLogs      []string            `json:"expected_logs,omitempty"`
+	Name                  string              `json:"name"`
+	Synthetic             bool                `json:"synthetic,omitempty"`
+	PageURL               string              `json:"page_url"`
+	PageFile              string              `json:"page_file,omitempty"`
+	PageHTML              string              `json:"page_html,omitempty"`
+	PageSource            string              `json:"page_source,omitempty"`
+	Target                SystemInfo          `json:"target"`
+	OSRelease             string              `json:"os_release,omitempty"`
+	Query                 string              `json:"query"`
+	LinkedResponses       map[string]string   `json:"linked_responses,omitempty"`
+	SyntheticLinks        map[string]string   `json:"synthetic_links,omitempty"`
+	AvailablePackages     map[string][]string `json:"available_packages,omitempty"`
+	PackageFiles          map[string]string   `json:"package_files,omitempty"`
+	PackagesSource        string              `json:"packages_source,omitempty"`
+	EvidenceNote          string              `json:"evidence_note,omitempty"`
+	ExpectedURI           string              `json:"expected_uri,omitempty"`
+	ExpectedSuite         string              `json:"expected_suite,omitempty"`
+	ExpectedKeyURL        string              `json:"expected_key_url,omitempty"`
+	ExpectedPackage       string              `json:"expected_package,omitempty"`
+	ExpectedError         string              `json:"expected_error,omitempty"`
+	ExpectedErrorContains []string            `json:"expected_error_contains,omitempty"`
+	ExpectedLogs          []string            `json:"expected_logs,omitempty"`
 }
 
 func TestDiscoveryCorpus(t *testing.T) {
@@ -130,9 +133,22 @@ func TestDiscoveryCorpus(t *testing.T) {
 				}
 				matched := matchPackages(pattern, pkgs)
 				if len(matched) == 0 {
+					available := normalizePackageNames(pkgs)
+					sample := available
+					more := false
+					if len(sample) > maxSamplePackages {
+						sample = sample[:maxSamplePackages]
+						more = true
+					}
+					msg := fmt.Sprintf("no packages matching %q (%d available)", pattern, len(available))
+					if len(available) > 0 {
+						msg = fmt.Sprintf("no packages matching %q (%d available: %s)", pattern, len(available), formatPackageSample(available, maxSamplePackages))
+					}
 					return Result{}, &verifyError{
-						reason: reasonNoMatch,
-						err:    fmt.Errorf("no packages matching %q (%d available)", pattern, len(pkgs)),
+						reason:        reasonNoMatch,
+						available:     sample,
+						availableMore: more,
+						err:           errors.New(msg),
 					}
 				}
 				return Result{
@@ -157,13 +173,22 @@ func TestDiscoveryCorpus(t *testing.T) {
 			}
 		}
 
+		var missingErrSubstrings []string
+		if tc.ExpectedError != "" && err != nil {
+			for _, wantErr := range tc.ExpectedErrorContains {
+				if !strings.Contains(err.Error(), wantErr) {
+					missingErrSubstrings = append(missingErrSubstrings, wantErr)
+				}
+			}
+		}
+
 		var status string
 		switch {
 		case tc.ExpectedError != "":
 			if err == nil {
 				unexpectedSuccess++
 				status = "UNEXPECTED_SUCCESS"
-			} else if !strings.Contains(err.Error(), tc.ExpectedError) {
+			} else if !strings.Contains(err.Error(), tc.ExpectedError) || len(missingErrSubstrings) > 0 {
 				wrong++
 				status = "WRONG_ERROR"
 			} else if len(missingLogs) > 0 {
@@ -202,6 +227,9 @@ func TestDiscoveryCorpus(t *testing.T) {
 			tc.PageSource, tc.PackagesSource,
 			got.Candidate.Source.URI, got.Candidate.Source.Suite, got.Candidate.KeyURL, got.Packages,
 			tc.ExpectedError, errMsg, logReasons)
+		if len(missingErrSubstrings) > 0 {
+			t.Logf("case=%s missing_error_substrings=%q", tc.Name, missingErrSubstrings)
+		}
 		if len(missingLogs) > 0 {
 			t.Logf("case=%s missing_log_substrings=%q", tc.Name, missingLogs)
 		}

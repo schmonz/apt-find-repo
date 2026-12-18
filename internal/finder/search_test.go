@@ -219,6 +219,57 @@ func TestSearch(t *testing.T) {
 		}
 	})
 
+	t.Run("exit-zero-stderr-rate-limited", func(t *testing.T) {
+		dir := writeFakeDDGR(t, `echo "[ERROR] HTTP Error 202: Accepted" >&2; printf '[]'`)
+		t.Setenv("PATH", dir)
+		_, err := Search(context.Background(), "demo")
+		if err == nil {
+			t.Fatal("expected error for rate-limited ddgr exiting 0")
+		}
+		if strings.Contains(err.Error(), "no candidate URLs found") {
+			t.Fatalf("error masked rate-limit as no candidate URLs found: %v", err)
+		}
+		if !strings.Contains(err.Error(), "HTTP Error 202") {
+			t.Fatalf("expected HTTP Error 202 detail, got %v", err)
+		}
+		if !errors.Is(err, errSearchRateLimited) {
+			t.Fatalf("expected errSearchRateLimited sentinel, got %v", err)
+		}
+	})
+
+	t.Run("exit-zero-stderr-other-error", func(t *testing.T) {
+		dir := writeFakeDDGR(t, `echo "[ERROR] TLS handshake failed" >&2; printf '[]'`)
+		t.Setenv("PATH", dir)
+		_, err := Search(context.Background(), "demo")
+		if err == nil {
+			t.Fatal("expected error for stderr error on exit 0")
+		}
+		if strings.Contains(err.Error(), "no candidate URLs found") {
+			t.Fatalf("error masked stderr as no candidate URLs found: %v", err)
+		}
+		if !strings.Contains(err.Error(), "TLS handshake failed") {
+			t.Fatalf("expected stderr detail, got %v", err)
+		}
+		if errors.Is(err, errSearchRateLimited) {
+			t.Fatalf("unexpected errSearchRateLimited sentinel: %v", err)
+		}
+	})
+
+	t.Run("exit-nonzero-rate-limited", func(t *testing.T) {
+		dir := writeFakeDDGR(t, `echo "[ERROR] HTTP Error 429: Too Many Requests" >&2; exit 1`)
+		t.Setenv("PATH", dir)
+		_, err := Search(context.Background(), "demo")
+		if err == nil {
+			t.Fatal("expected error for rate-limited ddgr exiting non-zero")
+		}
+		if !strings.Contains(err.Error(), "HTTP Error 429") {
+			t.Fatalf("expected HTTP Error 429 detail, got %v", err)
+		}
+		if !errors.Is(err, errSearchRateLimited) {
+			t.Fatalf("expected errSearchRateLimited sentinel, got %v", err)
+		}
+	})
+
 	t.Run("canceled-context", func(t *testing.T) {
 		sleepBin, err := exec.LookPath("sleep")
 		if err != nil {
