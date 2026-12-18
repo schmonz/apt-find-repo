@@ -240,6 +240,35 @@ Components: main universe multiverse
 Signed-By: /etc/apt/keyrings/example.gpg`,
 			wantFilename: "example.sources",
 		},
+		{
+			name:    "multiple-arches-discard-remote-signed-by",
+			debLine: "deb [arch=amd64,arm64 signed-by=https://remote.example/key.gpg] https://example.com/repo noble main extras",
+			keyPath: "/etc/apt/keyrings/example.asc",
+			wantEntry: `Types: deb
+URIs: https://example.com/repo
+Suites: noble
+Components: main extras
+Architectures: amd64 arm64
+Signed-By: /etc/apt/keyrings/example.asc`,
+			wantFilename: "example.sources",
+		},
+		{
+			name:    "flat-repo-no-components",
+			debLine: "deb https://example.com/repo/ ./",
+			keyPath: "/etc/apt/keyrings/example.gpg",
+			wantEntry: `Types: deb
+URIs: https://example.com/repo/
+Suites: ./
+Signed-By: /etc/apt/keyrings/example.gpg`,
+			wantFilename: "example.sources",
+		},
+		{
+			name:         "rejects-trust-override",
+			debLine:      "deb [trusted=yes] https://example.com/repo stable main",
+			keyPath:      "/etc/apt/keyrings/example.gpg",
+			wantEntry:    "",
+			wantFilename: "",
+		},
 	}
 
 	for _, tc := range tests {

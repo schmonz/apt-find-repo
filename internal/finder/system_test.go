@@ -214,7 +214,7 @@ func TestFilterSourcesForSystem(t *testing.T) {
 			},
 		},
 		{
-			name: "dpkg-architecture-expansion",
+			name: "dpkg-architecture-expression-rejected",
 			sources: []string{
 				"deb [arch=$(dpkg --print-architecture)] https://example.com jammy main",
 				"deb https://example.com jammy main",
@@ -225,7 +225,24 @@ func TestFilterSourcesForSystem(t *testing.T) {
 				Architecture: "amd64",
 			},
 			expected: []string{
-				"deb [arch=$(dpkg --print-architecture)] https://example.com jammy main",
+				"deb https://example.com jammy main",
+			},
+		},
+		{
+			name: "exact-architecture-token-matching",
+			sources: []string{
+				"deb [arch=amd640] https://example.com jammy main",
+				"deb [arch=arm64] https://example.com jammy main",
+				"deb https://example.com jammy main",
+				"deb [arch=amd64,arm64] https://example.com jammy main",
+			},
+			sysInfo: &SystemInfo{
+				OSName:       "ubuntu",
+				Codename:     "jammy",
+				Architecture: "amd64",
+			},
+			expected: []string{
+				"deb [arch=amd64,arm64] https://example.com jammy main",
 				"deb https://example.com jammy main",
 			},
 		},
@@ -435,6 +452,16 @@ func TestScoreSource(t *testing.T) {
 		{
 			name:   "invalid-source",
 			source: "invalid line",
+			want:   "negative",
+		},
+		{
+			name:   "trust-override-rejected",
+			source: "deb [trusted=yes] https://example.com jammy main",
+			want:   "negative",
+		},
+		{
+			name:   "placeholder-rejected",
+			source: "deb https://example.com YOUR_UBUNTU_VERSION_HERE main",
 			want:   "negative",
 		},
 	}

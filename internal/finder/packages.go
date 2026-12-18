@@ -7,31 +7,23 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"regexp"
 	"strings"
 )
 
 // parseDebLine extracts URL, distribution, and component from a deb source line
 func parseDebLine(debLine string) (url, dist, component string, err error) {
-	// Remove leading "deb" or "deb-src"
-	line := strings.TrimPrefix(debLine, "deb-src")
-	line = strings.TrimPrefix(line, "deb")
-	line = strings.TrimSpace(line)
-
-	// Strip options like [arch=amd64 signed-by=...]
-	re := regexp.MustCompile(`^\[([^\]]+)\]\s+`)
-	line = re.ReplaceAllString(line, "")
-
-	// Parse: URL DIST COMPONENT [COMPONENT...]
-	parts := strings.Fields(line)
-	if len(parts) < 3 {
+	sources, err := parseSources(debLine, SystemInfo{})
+	if err != nil {
+		return "", "", "", err
+	}
+	if len(sources) == 0 {
 		return "", "", "", fmt.Errorf("invalid deb line format")
 	}
-
-	url = parts[0]
-	dist = parts[1]
-	component = parts[2] // take first component
-
+	url = sources[0].URI
+	dist = sources[0].Suite
+	if len(sources[0].Components) > 0 {
+		component = sources[0].Components[0]
+	}
 	return url, dist, component, nil
 }
 

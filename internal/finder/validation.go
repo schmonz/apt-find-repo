@@ -251,54 +251,20 @@ func GenerateKeyPath(gpgURL, repoName string) (path, format string) {
 
 // GenerateSourcesEntry creates a deb822 format sources file
 func GenerateSourcesEntry(debLine, keyPath string) (entry, filename string) {
-	// Parse the deb line
-	debURL, dist, comp, err := parseDebLine(debLine)
-	if err != nil {
+	sources, err := parseSources(debLine, SystemInfo{})
+	if err != nil || len(sources) != 1 {
 		return "", ""
 	}
-
-	// Extract additional components if present
-	parts := strings.Fields(debLine)
-	var components []string
-	foundFirst := false
-	for i, part := range parts {
-		if foundFirst {
-			components = append(components, part)
-		}
-		if i > 0 && (part == dist || strings.HasPrefix(part, "http")) {
-			// Next parts after dist are components
-			if part == dist {
-				foundFirst = true
-			}
-		}
+	rendered := sources[0].Render(keyPath)
+	if rendered == "" {
+		return "", ""
 	}
-	if len(components) == 0 {
-		components = []string{comp}
-	}
-
-	// Extract architecture if present
-	archRe := regexp.MustCompile(`\[([^\]]*arch=([^\s\]]+)[^\]]*)\]`)
-	var arch string
-	if matches := archRe.FindStringSubmatch(debLine); len(matches) > 2 {
-		arch = matches[2]
-	}
-
-	// Build deb822 format
-	var sb strings.Builder
-	sb.WriteString("Types: deb\n")
-	sb.WriteString(fmt.Sprintf("URIs: %s\n", debURL))
-	sb.WriteString(fmt.Sprintf("Suites: %s\n", dist))
-	sb.WriteString(fmt.Sprintf("Components: %s\n", strings.Join(components, " ")))
-	if arch != "" {
-		sb.WriteString(fmt.Sprintf("Architectures: %s\n", arch))
-	}
-	sb.WriteString(fmt.Sprintf("Signed-By: %s", keyPath))
 
 	// Generate filename from key path
 	base := filepath.Base(keyPath)
 	filename = strings.TrimSuffix(base, filepath.Ext(base)) + ".sources"
 
-	return sb.String(), filename
+	return strings.TrimSuffix(rendered, "\n"), filename
 }
 
 // CheckPrivileges returns true if running as root
@@ -401,35 +367,40 @@ func isPPASource(debURL string) bool {
 // scoreSource assigns a score to a deb source based on system match
 // Higher score = better match
 func scoreSource(source string, sysInfo *SystemInfo) int {
-	score := 0
-
-	// Parse the source line
-	debURL, dist, _, err := parseDebLine(source)
-	if err != nil {
-		return -1000 // Invalid source
+	if sysInfo == nil {
+		return -1000
+	}
+	parsed, err := parseSources(source, *sysInfo)
+	if err != nil || len(parsed) == 0 {
+		return -1000
 	}
 
-	sourceLower := strings.ToLower(source)
-	dist = strings.ToLower(dist)
-	osName := strings.ToLower(sysInfo.OSName)
-	arch := strings.ToLower(sysInfo.Architecture)
-
-	// Check architecture match
-	if strings.Contains(sourceLower, "arch="+arch) ||
-		strings.Contains(sourceLower, "$(dpkg --print-architecture)") {
-		score += 100
-	} else if strings.Contains(sourceLower, "arch=") {
-		// Has arch specified but doesn't match ours
-		archPattern := regexp.MustCompile(`arch=([a-z0-9]+)`)
-		if match := archPattern.FindStringSubmatch(sourceLower); len(match) > 1 {
-			if match[1] != arch && match[1] != "all" {
-				return -1000 // Wrong architecture, skip
-			}
+	best := -1000
+	for _, s := range parsed {
+		if sc := scoreParsedSource(s, *sysInfo); sc > best {
+			best = sc
 		}
 	}
+	return best
+}
 
-	ppa := isPPASource(debURL)
-	allowed := allowedSuites(*sysInfo, ppa)
+func scoreParsedSource(s Source, sys SystemInfo) int {
+	score := 0
+
+	dist := strings.ToLower(s.Suite)
+	osName := strings.ToLower(sys.OSName)
+	arch := strings.ToLower(strings.TrimSpace(sys.Architecture))
+
+	// Check architecture match using exact parsed tokens
+	if len(s.Architectures) > 0 && arch != "" {
+		if !slices.Contains(s.Architectures, arch) {
+			return -1000
+		}
+		score += 100
+	}
+
+	ppa := isPPASource(s.URI)
+	allowed := allowedSuites(sys, ppa)
 
 	// Check distribution/codename match
 	if idx := slices.Index(allowed, dist); idx == 0 {
@@ -446,18 +417,27 @@ func scoreSource(source string, sysInfo *SystemInfo) int {
 		return -1000 // Unmatched or unrelated release suite
 	}
 
-	// Prefer stable over testing/unstable (but don't filter out completely)
-	if strings.Contains(sourceLower, "stable") {
+	hasComp := func(target string) bool {
+		for _, c := range s.Components {
+			if strings.EqualFold(c, target) {
+				return true
+			}
+		}
+		return false
+	}
+
+	// Prefer stable over testing/unstable
+	if strings.Contains(dist, "stable") && !strings.Contains(dist, "unstable") {
 		score += 20
 	}
-	if strings.Contains(sourceLower, "main") && !strings.Contains(sourceLower, "testing") {
+	if hasComp("main") && !strings.Contains(dist, "testing") && !hasComp("testing") {
 		score += 10
 	}
-	if strings.Contains(sourceLower, "testing") {
-		score -= 10 // Deprioritize but don't filter out
+	if strings.Contains(dist, "testing") || hasComp("testing") {
+		score -= 10
 	}
-	if strings.Contains(sourceLower, "unstable") {
-		score -= 20 // Deprioritize but don't filter out
+	if strings.Contains(dist, "unstable") || hasComp("unstable") {
+		score -= 20
 	}
 
 	return score
