@@ -41,13 +41,13 @@ Keep installation strictly separate from `internal/finder/` so discovery tests c
 
 ### `internal/finder/`
 
-- `system.go`: Reads `/etc/os-release` once (nonempty `UBUNTU_CODENAME` overrides `VERSION_CODENAME` regardless of line order), runs `dpkg --print-architecture`, and computes `allowedSuites` (ordinary sources: native codename only; PPAs: native or mapped Debian-to-Ubuntu codename plus known non-LTS-to-nearest-past-LTS fallback, with no invented fallbacks; generic suites are handled in `validation.go`).
+- `system.go`: Reads `/etc/os-release` once (nonempty `UBUNTU_CODENAME` overrides `VERSION_CODENAME` regardless of line order), runs `dpkg --print-architecture`, and computes `allowedSuites` (ordinary sources: native codename only; PPAs: native or mapped Debian-to-Ubuntu codename plus known non-LTS-to-nearest-past-LTS fallback, with no invented fallbacks; LTS codenames including `resolute` return `""` from `GetNearestPastLTS`; generic suites are handled in `validation.go`).
 - `source.go`: Parses one-line and deb822 APT sources into structured `Source` values and renders `Signed-By` deb822 stanzas. Omits disabled entries, `deb-src`-only entries, and entries excluding `sys.Architecture`; rejects trust-override options (`trusted`, `allow-insecure`, `allow-weak`, `allow-downgrade-to-insecure`, `check-valid-until`, `check-date`), placeholders, unresolved expressions, and control characters.
 - `validation.go`: Pairs signing keys with sources inside one instruction group (`pair`), filters/ranks candidates (`rankCandidates`: native > generic > labeled fallback, encounter order breaks ties), enforces prerelease channel exclusion unless allowed by an explicit URL host/path token, and checks root privileges (`CheckPrivileges`).
 - `parser.go`: Deterministic static HTML/text extraction into instruction-scoped `Evidence` groups (`Keys`, `Sources`, `Lists`, `Scripts`, `PPAs`). Excludes `<script>`/`<style>` payloads; never executes JavaScript or shell commands.
 - `ppa.go`: Resolves explicit `ppa:owner/name` references via one Launchpad API call and binds the archive's 40-hex `signing_key_fingerprint` to its keyserver URL and `ppa.launchpadcontent.net` source.
 - `fetch.go`: Bounded HTTP(S) fetcher (`15s` timeout, HTTP/HTTPS only including redirects, max 10 redirects, HTTP `200 OK`, `8 MiB` decoded body limit).
-- `search.go`: Runs `ddgr` (`15s` timeout, requests `25` results), excludes low-signal/tutorial hosts with host/path boundary checks, prefers hostname label matches, and returns up to `10` URLs.
+- `search.go`: Runs `ddgr` (`15s` timeout, requests `25` results), surfaces stderr errors even when `ddgr` exits 0 with empty JSON (wrapping `errSearchRateLimited` for HTTP 202/429 or rate-limit messages), excludes low-signal/tutorial hosts with host/path boundary checks, prefers hostname label matches, and returns up to `10` URLs.
 - `key.go`: Validates OpenPGP public key bytes via `gpg --show-keys` in an isolated temp homedir. Requires exactly one primary public key fingerprint; rejects secret keys, garbage, trailing data, and multiple keys; preserves subkeys; derives `.asc` or `.gpg` from validated bytes.
 - `apt.go`: Runs `apt-get update --error-on=any` and `apt-cache dumpavail` inside a fresh temporary APT root (`APT_CONFIG` override, host sources/status/hooks isolated, `Acquire::Retries "0"`, `Acquire::http::Timeout "15"`, `Acquire::https::Timeout "15"`, insecure/weak/unauthenticated repos disabled). Uses `_apt` sandbox permissions when running as root.
 - `packages.go`: Streams Debian `Packages`/`dumpavail` records filtered to target architecture or `all`, and performs literal-safe `*`/`?` glob matching against complete package names.
@@ -69,7 +69,7 @@ go vet ./...
 go build ./...
 git diff --check
 
-# Focused acceptance corpus and loopback full-path test
+# Focused acceptance corpus (18 cases) and loopback full-path test
 go test ./internal/finder -run 'DiscoveryCorpus|VerifiedDiscovery' -v
 
 # Build binary / Debian package / manpage preview
@@ -77,12 +77,13 @@ make build
 make deb
 make man
 
-# Manual live Launchpad PPA lookup (never run in CI)
+# Manual live Launchpad PPA lookup and live discovery canary (never run in default test.yml CI)
 APT_FIND_REPO_LIVE_PPA=ppa:owner/name go test -tags=integration -count=1 ./internal/finder -run TestLivePPACandidates -v
+make canary
 ```
 
 Verified environments (2026-12-18, see [testdata/apt/README.md](../testdata/apt/README.md)):
 - Host: Go `1.26.0`, `gpg 2.4.8`, `apt 3.2.2 (amd64)`, `dpkg 1.23.7 (amd64)`
 - Container (`ubuntu:24.04`, `--network=none`): `apt 2.8.4 (amd64)`, both unprivileged and root `_apt` sandbox modes
 
-See [TESTING.md](../TESTING.md) for CI details and instructions on reducing a new failure to a fixture without committing machine logs, private URLs, or private keys.
+See [TESTING.md](../TESTING.md) for CI details, the scheduled weekly live discovery canary (`.github/workflows/live-canary.yml` using `testdata/live_canary.json` and `canary-drift` issue automation), and instructions on reducing a new failure to a fixture without committing machine logs, private URLs, or private keys.

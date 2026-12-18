@@ -1,0 +1,69 @@
+[
+  {
+    "name": "docker-noble",
+    "mode": "url",
+    "query": "docker-ce",
+    "url": "https://docs.docker.com/engine/install/ubuntu/",
+    "target": { "OSName": "ubuntu", "Codename": "noble", "Architecture": "amd64" },
+    "expected_uri": "https://download.docker.com/linux/ubuntu"
+  },
+  {
+    "name": "brave-release",
+    "mode": "url",
+    "query": "brave-browser",
+    "url": "https://brave.com/linux/",
+    "target": { "OSName": "ubuntu", "Codename": "noble", "Architecture": "amd64" },
+    "expected_uri": "https://brave-browser-apt-release.s3.brave.com"
+  },
+  {
+    "name": "kubernetes-flat",
+    "mode": "url",
+    "query": "kubectl",
+    "url": "https://kubernetes.io/docs/tasks/tools/install-kubectl-linux/",
+    "target": { "OSName": "ubuntu", "Codename": "noble", "Architecture": "amd64" },
+    "expected_uri_prefix": "https://pkgs.k8s.io/core:/stable:/"
+  },
+  {
+    "name": "tailscale-resolute",
+    "mode": "url",
+    "query": "tailscale",
+    "url": "https://tailscale.com/docs/install/linux",
+    "target": { "OSName": "ubuntu", "Codename": "resolute", "Architecture": "amd64" },
+    "expected_uri": "https://pkgs.tailscale.com/stable/ubuntu"
+  },
+  {
+    "name": "helium-stable",
+    "mode": "url",
+    "query": "helium*",
+    "url": "https://helium.computer/download",
+    "target": { "OSName": "ubuntu", "Codename": "noble", "Architecture": "amd64" },
+    "expected_uri": "https://pkg.helium.computer/deb",
+    "expected_package": "helium-bin"
+  },
+  {
+    "name": "goland-jetbrains-ppa",
+    "mode": "url",
+    "query": "goland",
+    "url": "https://github.com/JonasGroeger/jetbrains-ppa",
+    "target": { "OSName": "ubuntu", "Codename": "noble", "Architecture": "amd64" },
+    "expected_uri": "http://jetbrains-ppa.s3-website.eu-central-1.amazonaws.com"
+  },
+  {
+    "name": "search-tailscale",
+    "mode": "search",
+    "query": "tailscale*",
+    "target": { "OSName": "ubuntu", "Codename": "resolute", "Architecture": "amd64" }
+  },
+  {
+    "name": "search-helium",
+    "mode": "search",
+    "query": "helium*",
+    "target": { "OSName": "ubuntu", "Codename": "noble", "Architecture": "amd64" }
+  },
+  {
+    "name": "search-goland",
+    "mode": "search",
+    "query": "goland*",
+    "target": { "OSName": "ubuntu", "Codename": "noble", "Architecture": "amd64" }
+  }
+]

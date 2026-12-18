@@ -97,4 +97,4 @@ $ sudo dpkg -i apt-find-repo_*.deb
 
 ## Development and Testing
 
-See [TESTING.md](TESTING.md) for offline test commands, fixture corpus details, verified APT versions, and manual live checks. See [docs/CLAUDE.md](docs/CLAUDE.md) for architecture and contributor guidance.
+See [TESTING.md](TESTING.md) for offline test commands, the 18-case fixture corpus, verified APT versions, manual live checks, and the scheduled weekly live discovery canary (`.github/workflows/live-canary.yml`, `make canary`, and `canary-drift` issue automation). See [docs/CLAUDE.md](docs/CLAUDE.md) for architecture and contributor guidance.

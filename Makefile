@@ -1,4 +1,4 @@
-.PHONY: build test integration clean install
+.PHONY: build test integration canary clean install
 
 build:
 	go build -o apt-find-repo ./cmd/apt-find-repo
@@ -8,6 +8,9 @@ test:
 
 integration:
 	go test -tags=integration -count=1 ./...
+
+canary:
+	APT_FIND_REPO_LIVE_CANARY=1 go test -tags=integration -v -count=1 -run '^TestLiveCanary$' ./internal/finder
 
 clean:
 	rm -f apt-find-repo

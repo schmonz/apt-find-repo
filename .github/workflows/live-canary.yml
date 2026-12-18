@@ -1,0 +1,170 @@
+name: Live Discovery Canary
+
+on:
+  schedule:
+    - cron: '17 9 * * 1'
+  workflow_dispatch:
+    inputs:
+      run_search:
+        description: 'Run advisory no-URL ddgr search probes'
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: read
+  issues: write
+
+jobs:
+  canary:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: stable
+          cache: true
+
+      - name: Ensure APT, dpkg, GnuPG (and optional ddgr) are available
+        env:
+          RUN_SEARCH: ${{ inputs.run_search && '1' || '0' }}
+        run: |
+          pkgs=""
+          if ! command -v apt-get >/dev/null || ! command -v apt-cache >/dev/null || ! command -v dpkg >/dev/null || ! command -v gpg >/dev/null; then
+            pkgs="$pkgs apt dpkg gnupg"
+          fi
+          if [ "$RUN_SEARCH" = "1" ] && ! command -v ddgr >/dev/null; then
+            pkgs="$pkgs ddgr"
+          fi
+          if [ -n "$pkgs" ]; then
+            sudo apt-get update
+            sudo apt-get install -y --no-install-recommends $pkgs
+          fi
+          go version
+          dpkg --version | head -n 1
+          apt-get --version | head -n 1
+          gpg --version | head -n 1
+          if [ "$RUN_SEARCH" = "1" ]; then
+            ddgr --version | head -n 1
+          fi
+
+      - name: Run live discovery canary
+        id: canary
+        continue-on-error: true
+        env:
+          APT_FIND_REPO_LIVE_CANARY: '1'
+          APT_FIND_REPO_CANARY_REPORT: canary-report.md
+          APT_FIND_REPO_CANARY_SEARCH: ${{ inputs.run_search && '1' || '0' }}
+        run: go test -tags=integration -v -count=1 -timeout 10m -run '^TestLiveCanary$' ./internal/finder
+
+      - name: Write job summary
+        if: always()
+        run: |
+          if [ -f canary-report.md ]; then
+            cat canary-report.md >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "Live discovery canary did not produce canary-report.md." >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Update canary-drift issue on schedule
+        if: always() && github.event_name == 'schedule'
+        uses: actions/github-script@v7
+        env:
+          CANARY_OUTCOME: ${{ steps.canary.outcome }}
+        with:
+          script: |
+            const fs = require('fs');
+            const label = 'canary-drift';
+            const issueTitle = 'Live discovery canary detected drift';
+            const { owner, repo } = context.repo;
+            const runUrl = `${context.serverUrl}/${owner}/${repo}/actions/runs/${context.runId}`;
+            const failed = process.env.CANARY_OUTCOME !== 'success';
+
+            try {
+              await github.rest.issues.createLabel({
+                owner,
+                repo,
+                name: label,
+                color: 'd73a4a',
+                description: 'Live discovery canary detected repository or parser drift',
+              });
+            } catch (err) {
+              if (err.status !== 422) {
+                throw err;
+              }
+            }
+
+            const issues = await github.paginate(github.rest.issues.listForRepo, {
+              owner,
+              repo,
+              state: 'open',
+              labels: label,
+              per_page: 100,
+            });
+            const openIssues = issues.filter((issue) => !issue.pull_request);
+
+            let report = 'No `canary-report.md` artifact was produced.';
+            if (fs.existsSync('canary-report.md')) {
+              report = fs.readFileSync('canary-report.md', 'utf8').trim();
+              if (report.length > 60000) {
+                report = report.slice(0, 60000) + '\n\n...(truncated)';
+              }
+            }
+
+            if (failed) {
+              if (openIssues.length > 0) {
+                await github.rest.issues.createComment({
+                  owner,
+                  repo,
+                  issue_number: openIssues[0].number,
+                  body: `Scheduled live discovery canary failed again.\n\nWorkflow run: ${runUrl}\n\n${report}`,
+                });
+              } else {
+                const body = [
+                  `The scheduled live discovery canary detected drift.`,
+                  ``,
+                  `Workflow run: ${runUrl}`,
+                  ``,
+                  report,
+                  ``,
+                  `### Next Steps`,
+                  `1. Reproduce the failing probe(s) using the command(s) in the table above.`,
+                  `2. Capture minimal sanitized fixtures and update \`testdata/discovery.json\` (or \`testdata/live_canary.json\` if an upstream URL/suite intentionally changed) and the parser as needed.`,
+                  `3. Verify the offline suite passes and close this issue once fixed (or let the next passing scheduled run close it automatically).`,
+                ].join('\n');
+                await github.rest.issues.create({
+                  owner,
+                  repo,
+                  title: issueTitle,
+                  labels: [label],
+                  body,
+                });
+              }
+            } else if (openIssues.length > 0) {
+              for (const issue of openIssues) {
+                await github.rest.issues.createComment({
+                  owner,
+                  repo,
+                  issue_number: issue.number,
+                  body: `Scheduled live discovery canary passed and recovered.\n\nWorkflow run: ${runUrl}\n\n${report}`,
+                });
+                await github.rest.issues.update({
+                  owner,
+                  repo,
+                  issue_number: issue.number,
+                  state: 'closed',
+                  state_reason: 'completed',
+                });
+              }
+            }
+
+      - name: Fail if canary detected drift
+        if: steps.canary.outcome != 'success'
+        run: |
+          echo "::error::Live discovery canary failed; inspect the job summary and canary-report.md."
+          exit 1
