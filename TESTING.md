@@ -1,118 +1,72 @@
-# Testing Infrastructure Analysis
+# Testing Guide
 
-## Running Tests
+## Local-Only Verification (Default)
 
-- Default suite (offline, no root, uses local fixtures only): `go test ./...` or `make test`
-- Repeated short check: `go test -short -count=2 ./...`
-- Integration suite (`//go:build integration`): `make integration` (`go test -tags=integration -count=1 ./...`)
-  - Live key fetch/normalization (`TestKeyFetchAndNormalize`) requires network access to `mirror.mwt.me` and `pkgs.tailscale.com`.
-  - Release API lookup (`TestAPIFallback`) requires network/DNS access.
-  - Host codename mapping (`TestCodenameMapping`) inspects the running host OS.
+All default tests run offline, without root, and never modify `/etc/apt/` or host APT state. They require Linux with `apt-get`, `apt-cache`, `dpkg`, and `gpg`.
 
-## Current State
-
-### 1. Test Data Coverage ✓
-- **45 test pages** in `testdata/webpages/`
-- **All documented** in `scripts/setup_tests.sh`
-- **All tested** in `internal/finder/repo_finder_test.go`
-
-### 2. Test Data Freshness ⚠️
-Tested 4 pages by re-fetching:
-- tailscale: no changes ✓
-- brave: no changes ✓
-- docker: **CHANGED** ⚠️
-- grafana: **CHANGED** ⚠️
-
-**Conclusion**: Pages do change over time. We need:
-- Regular re-fetching to catch breakage
-- Version pinning OR expectation that tests may need updating
-- CI job to detect when pages change
-
-### 3. GPG Key Validation ⚠️
-
-**Current criteria** (`internal/finder/key.go:detectKeyFormat`):
-1. Binary format: First byte is 0x99 or 0x80-0xBF
-2. Armored format: Contains "-----BEGIN PGP PUBLIC KEY BLOCK-----"
-3. Dearmored: >30% non-printable bytes
-
-**Risks**:
-- ❌ **False positives**:
-  - bash expansion patterns like `install.sh{,.asc` (found in brave-official)
-  - Multi-line yum config strings (found in vscode-official)
-  - These get matched by our URL regex but aren't valid keys
-
-- ❌ **False negatives**:
-  - Keys with unusual extensions (.pub, .txt)
-  - Keys served with wrong Content-Type
-  - Truncated/corrupted downloads
-
-**Current tests**: 6 test cases in `key_normalize_test.go`
-- armored-with-headers
-- armored-no-headers
-- binary-gpg
-- dearmored-output
-- html-wrapped
-- not-a-key (garbage)
-
-**Missing tests**:
-- Keys with `.pub` extension
-- Keys with no extension
-- Truncated armored keys
-- Invalid armored keys (wrong headers)
-- Binary keys with wrong magic bytes
-- Zero-byte files
-- HTML error pages (404, 500)
-
-### 4. Source Line Selection ❌ CRITICAL GAP
-
-**Current logic**: NO system-specific filtering!
-
-`MatchKeysToSources` simply:
-1. Groups keys and sources by domain
-2. Returns ALL matches
-3. Main uses `matches[0]` (first match)
-
-**Problems**:
-1. ❌ No version filtering (jammy vs focal vs bookworm)
-2. ❌ No architecture filtering (amd64 vs arm64)
-3. ❌ No component filtering (testing vs stable)
-4. ❌ Arbitrary selection (just picks first)
-
-**Example from Tailscale**:
-```go
-// We find these:
-"deb [signed-by=...] https://pkgs.tailscale.com/stable/ubuntu jammy main"
-"deb [signed-by=...] https://pkgs.tailscale.com/stable/ubuntu focal main"
-
-// We pick: matches[0] (could be wrong version!)
+```sh
+go test -count=1 ./...
+go test -race ./...
+go vet ./...
+go build ./...
+git diff --check
 ```
 
-**What we should do**:
-1. Detect running system: `lsb_release -cs` or `/etc/os-release`
-2. Detect architecture: `dpkg --print-architecture`
-3. Filter sources that match our system
-4. Prefer: exact version match > same OS > any
-5. Handle `$(dpkg --print-architecture)` in source lines
+Focused acceptance tests:
 
-**Missing tests**:
-- Multiple sources for same repo (different versions)
-- Multiple sources for same repo (different architectures)
-- Sources with shell expansions `$(dpkg ...)`
-- Sources that don't match running system
-- Sources with multiple components
+```sh
+go test ./internal/finder -run 'DiscoveryCorpus|VerifiedDiscovery' -v
+```
 
-## Action Items
+`Makefile` provides `make test` (`go test -v ./...`).
 
-### High Priority (Blocking)
-1. [ ] Add system-aware source selection
-2. [ ] Add tests for source selection
-3. [ ] Filter out false positive "keys" (bash expansions, configs)
+## Test Suites and Fixtures
 
-### Medium Priority
-4. [ ] Add more GPG key validation tests
-5. [ ] Add CI job to detect webpage changes
-6. [ ] Document expected test maintenance
+- **Acceptance corpus (`TestDiscoveryCorpus` + `testdata/discovery.json`)**: Exercises `Finder.Find` across 15 cases (saved HTML/list/Packages fixtures plus explicitly labeled synthetic downstream responses and synthetic HTML for ambiguous keys). Reports per-case outcomes and requires `len(cases) >= 12` with `wrong=0`, `missed=0`, and `unexpectedSuccess=0`.
+- **Full-path local verified discovery (`TestVerifiedDiscovery`)**: Routes a synthetic documentation page on a loopback `httptest.Server` through the real `NewFetch` (with a loopback-only `RoundTripper`), parser, `inspectKey`, `checkAPT`, and `matchPackages` against the signed local APT repository in `testdata/apt/`. Verifies `demo-arm` succeeds on `arm64`, fails with `no matching package` on `amd64`, and fails with `apt verification failed` when the `Packages` index is altered. Kept separate from simulated vendor outcomes in `testdata/discovery.json`.
+- **Isolated APT & key gate (`TestInspectKey`, `TestIsolatedAPT` in `internal/finder/apt_test.go`)**: Uses disposable signed repositories and public keys in `testdata/apt/` (`repo/`, `flat/`, `expired/`, `key.{asc,gpg}`, `wrong-key.{asc,gpg}`). No private keys are committed.
+- **Fixture directories (`testdata/`)**:
+  - `webpages/`: 44 saved vendor/community HTML pages
+  - `lists/`: 5 saved `.list`/`.sources` files (`jammy.list`, `focal.list`, `brave-{release,beta,nightly}.sources`)
+  - `packages/`: 7 `Packages` fixtures (including `tailscale-real.txt`, `zoom-real.txt`, `jetbrains-real.txt`)
+  - `keys/`: 9 key format and negative edge-case fixtures
+  - `apt/`: disposable signed standard, flat, and expired APT fixtures (see [testdata/apt/README.md](testdata/apt/README.md))
+  - `discovery.json`: acceptance corpus manifest
 
-### Low Priority
-7. [ ] Consider caching test data with timestamps
-8. [ ] Add test for "no valid sources for this system"
+## Verified Tool and APT Versions
+
+Recorded in [testdata/apt/README.md](testdata/apt/README.md) (2026-12-18):
+
+- **Host**: Go `1.26.0`, `gpg (GnuPG) 2.4.8` (libgcrypt `1.12.0`), `apt 3.2.2 (amd64)`, `dpkg 1.23.7 (amd64)`
+- **Ubuntu 24.04 container (`docker.io/library/ubuntu:24.04`, offline `--network=none`)**: `apt 2.8.4 (amd64)`, `_apt` uid `42` / gid `65534(nogroup)`, verified both unprivileged (`--userns=keep-id`) and as `root` with the `_apt` sandbox active
+
+## Continuous Integration
+
+`.github/workflows/test.yml` runs on `push` and `pull_request` on `ubuntu-latest` across Go `1.21` and `stable` with APT, `dpkg`, and GnuPG installed (`fetch-depth: 0`). It runs `go test -count=1 ./...`, `go test -race ./...`, `go vet ./...`, `go build ./...`, and `git diff --check` over the actual PR or pushed commit range (falling back to the merge base with the default branch or `git diff-tree --no-commit-id --check -r --root` for new/root branches). It does not run live network tests.
+
+## Live Checks (Manual Only)
+
+Live network checks are guarded by `//go:build integration` in `internal/finder/live_test.go` (`TestLivePPACandidates`) and are never run by default or in CI:
+
+```sh
+APT_FIND_REPO_LIVE_PPA=ppa:owner/name go test -tags=integration -count=1 ./internal/finder -run TestLivePPACandidates -v
+```
+
+`make integration` runs `go test -tags=integration -count=1 ./...`; without `APT_FIND_REPO_LIVE_PPA`, `TestLivePPACandidates` skips cleanly.
+
+## Reducing a New Failure to a Fixture
+
+When discovery fails or picks the wrong repository on a real page:
+
+1. **Reproduce with verbose preview** (never installs):
+   `apt-find-repo -v --dry-run <pattern> <url>`
+   Note the target (`os`/`codename`/`arch`), query pattern, page URL, candidate URIs/suites, and rejection or verification reason.
+2. **Capture only the minimal public inputs** needed to reproduce the bug:
+   - Reduce the page HTML (or linked `.list`/`.sources`/script snippet) to the smallest standalone fragment containing the failing instruction block, or save a public documentation page if DOM structure matters.
+   - Do **not** commit machine logs, `/etc/apt/` dumps, terminal transcripts, hostnames, credentials, auth tokens, query strings with secrets, or private/internal URLs. Replace private hosts/paths with `example.invalid` / `.test` domains.
+   - Do **not** commit private GPG keys. If a real key fails `inspectKey`, reproduce using a synthetic key generated in `t.TempDir()` or a minimal redacted public key fixture.
+3. **Add a case to `testdata/discovery.json`** (or a focused unit test in the owning file such as `parser_test.go`, `source_test.go`, `validation_test.go`, or `discover_test.go`):
+   - Record `page_file` (or synthetic `page_html`), `target` (or `os_release`), `query`, `linked_responses` / `synthetic_links`, `available_packages` / `package_files`, and expected selection or `expected_error`.
+   - Label every synthetic downstream response clearly in `packages_source` / `evidence_note`.
+4. **Watch the new test fail**, fix the bug in the owning component, and confirm the full offline verification suite passes (`wrong=0`, `missed=0`, `unexpectedSuccess=0`).
+5. **Note on page drift**: Saved vendor HTML fixtures represent snapshots; if a vendor redesigns a live page, add a new reduced fixture or update the snapshot intentionally rather than adding live network fetches to default tests.

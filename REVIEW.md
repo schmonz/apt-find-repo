@@ -1,3 +1,5 @@
+> **Historical document.** This review was written against an earlier pre-refactor revision of `apt-find-repo` and is kept for historical context only. Line numbers, function names, and most findings no longer reflect the current code; see `README.md`, `TESTING.md`, and `docs/CLAUDE.md` for current behavior and architecture.
+
 ## Code & Docs Review: `apt-find-repo`
 
 ### Overview

@@ -1,0 +1,303 @@
+[
+  {
+    "name": "docker-noble",
+    "page_url": "https://docs.docker.com/engine/install/ubuntu/",
+    "page_file": "webpages/docker-official.html",
+    "page_source": "saved webpage fixture",
+    "target": { "OSName": "ubuntu", "Codename": "noble", "Architecture": "amd64" },
+    "query": "docker-ce",
+    "available_packages": {
+      "https://download.docker.com/linux/ubuntu|noble": ["docker-ce", "docker-ce-cli", "containerd.io"]
+    },
+    "packages_source": "synthetic",
+    "evidence_note": "Saved vendor HTML; downstream APT Packages index is synthetic.",
+    "expected_uri": "https://download.docker.com/linux/ubuntu",
+    "expected_suite": "noble",
+    "expected_key_url": "https://download.docker.com/linux/ubuntu/gpg",
+    "expected_package": "docker-ce"
+  },
+  {
+    "name": "brave-release",
+    "page_url": "https://brave.com/linux/",
+    "page_file": "webpages/brave-official.html",
+    "page_source": "saved webpage fixture",
+    "target": { "OSName": "ubuntu", "Codename": "noble", "Architecture": "amd64" },
+    "query": "brave-browser",
+    "linked_responses": {
+      "https://brave-browser-apt-release.s3.brave.com/brave-browser.sources": "lists/brave-release.sources",
+      "https://brave-browser-apt-beta.s3.brave.com/brave-browser.sources": "lists/brave-beta.sources",
+      "https://brave-browser-apt-nightly.s3.brave.com/brave-browser.sources": "lists/brave-nightly.sources"
+    },
+    "synthetic_links": {
+      "https://dl.brave.com/install.sh": "#!/bin/sh\n# synthetic empty stub: live install.sh is not saved in fixtures\n"
+    },
+    "available_packages": {
+      "https://brave-browser-apt-release.s3.brave.com|stable": ["brave-browser", "brave-keyring"],
+      "https://brave-browser-apt-beta.s3.brave.com|stable": ["brave-browser", "brave-browser-beta"],
+      "https://brave-browser-apt-nightly.s3.brave.com|stable": ["brave-browser", "brave-browser-nightly"]
+    },
+    "packages_source": "synthetic",
+    "evidence_note": "Saved vendor HTML and saved .sources files; install.sh is a synthetic empty stub and downstream package lists are synthetic and include prerelease channels so wrong channel selection is detected.",
+    "expected_uri": "https://brave-browser-apt-release.s3.brave.com",
+    "expected_suite": "stable",
+    "expected_key_url": "https://brave-browser-apt-release.s3.brave.com/brave-browser-archive-keyring.gpg",
+    "expected_package": "brave-browser",
+    "expected_logs": [
+      "source=https://brave-browser-apt-beta.s3.brave.com suite=stable reason=prerelease channel excluded: beta (skipped)",
+      "source=https://brave-browser-apt-nightly.s3.brave.com suite=stable reason=prerelease channel excluded: nightly (skipped)"
+    ]
+  },
+  {
+    "name": "brave-beta-explicit-url",
+    "page_url": "https://brave.com/linux/beta/",
+    "page_file": "webpages/brave-official.html",
+    "page_source": "saved webpage fixture",
+    "target": { "OSName": "ubuntu", "Codename": "noble", "Architecture": "amd64" },
+    "query": "brave-browser-beta",
+    "linked_responses": {
+      "https://brave-browser-apt-release.s3.brave.com/brave-browser.sources": "lists/brave-release.sources",
+      "https://brave-browser-apt-beta.s3.brave.com/brave-browser.sources": "lists/brave-beta.sources",
+      "https://brave-browser-apt-nightly.s3.brave.com/brave-browser.sources": "lists/brave-nightly.sources"
+    },
+    "synthetic_links": {
+      "https://dl.brave.com/install.sh": "#!/bin/sh\n# synthetic empty stub: live install.sh is not saved in fixtures\n"
+    },
+    "available_packages": {
+      "https://brave-browser-apt-release.s3.brave.com|stable": ["brave-browser"],
+      "https://brave-browser-apt-beta.s3.brave.com|stable": ["brave-browser-beta"],
+      "https://brave-browser-apt-nightly.s3.brave.com|stable": ["brave-browser-beta", "brave-browser-nightly"]
+    },
+    "packages_source": "synthetic",
+    "evidence_note": "Saved vendor HTML and saved .sources files; explicit /beta/ URL enables beta while nightly remains excluded. install.sh is a synthetic empty stub and downstream package lists are synthetic.",
+    "expected_uri": "https://brave-browser-apt-beta.s3.brave.com",
+    "expected_suite": "stable",
+    "expected_key_url": "https://brave-browser-apt-beta.s3.brave.com/brave-browser-beta-archive-keyring.gpg",
+    "expected_package": "brave-browser-beta",
+    "expected_logs": [
+      "source=https://brave-browser-apt-nightly.s3.brave.com suite=stable reason=prerelease channel excluded: nightly (skipped)",
+      "source=https://brave-browser-apt-release.s3.brave.com suite=stable reason=no matching package"
+    ]
+  },
+  {
+    "name": "kubernetes-flat",
+    "page_url": "https://kubernetes.io/docs/tasks/tools/install-kubectl-linux/",
+    "page_file": "webpages/kubernetes-official.html",
+    "page_source": "saved webpage fixture",
+    "target": { "OSName": "ubuntu", "Codename": "noble", "Architecture": "arm64" },
+    "query": "kubectl",
+    "available_packages": {
+      "https://pkgs.k8s.io/core:/stable:/v1.35/deb/|/": ["kubeadm", "kubectl", "kubelet"]
+    },
+    "packages_source": "synthetic",
+    "evidence_note": "Saved vendor HTML; downstream flat APT Packages index is synthetic.",
+    "expected_uri": "https://pkgs.k8s.io/core:/stable:/v1.35/deb/",
+    "expected_suite": "/",
+    "expected_key_url": "https://pkgs.k8s.io/core:/stable:/v1.35/deb/Release.key",
+    "expected_package": "kubectl"
+  },
+  {
+    "name": "tailscale-jammy",
+    "page_url": "https://tailscale.com/download/linux",
+    "page_file": "webpages/tailscale-official.html",
+    "page_source": "saved webpage fixture",
+    "target": { "OSName": "ubuntu", "Codename": "jammy", "Architecture": "amd64" },
+    "query": "tailscale",
+    "linked_responses": {
+      "https://pkgs.tailscale.com/stable/ubuntu/jammy.tailscale-keyring.list": "lists/jammy.list"
+    },
+    "synthetic_links": {
+      "https://tailscale.com/install.sh": "#!/bin/sh\n# synthetic empty stub: live install.sh is not saved in fixtures\n"
+    },
+    "package_files": {
+      "https://pkgs.tailscale.com/stable/ubuntu|jammy": "packages/tailscale-real.txt"
+    },
+    "packages_source": "saved Packages fixture",
+    "evidence_note": "Saved vendor HTML, saved jammy.list, and saved tailscale-real.txt Packages fixture; install.sh is a synthetic empty stub.",
+    "expected_uri": "https://pkgs.tailscale.com/stable/ubuntu",
+    "expected_suite": "jammy",
+    "expected_key_url": "https://pkgs.tailscale.com/stable/ubuntu/jammy.noarmor.gpg",
+    "expected_package": "tailscale"
+  },
+  {
+    "name": "zoom-rstudio",
+    "page_url": "https://mirror.mwt.me/zoom/",
+    "page_file": "webpages/zoom-unofficial.html",
+    "page_source": "saved webpage fixture",
+    "target": { "OSName": "ubuntu", "Codename": "jammy", "Architecture": "amd64" },
+    "query": "rstudio",
+    "package_files": {
+      "https://mirror.mwt.me/zoom/deb|any": "packages/zoom-real.txt"
+    },
+    "available_packages": {
+      "https://mirror.mwt.me/rstudio/deb/jammy|jammy": ["rstudio"]
+    },
+    "packages_source": "saved zoom-real.txt + synthetic rstudio",
+    "evidence_note": "Saved mirror HTML and saved zoom-real.txt; rstudio Packages entry is synthetic.",
+    "expected_uri": "https://mirror.mwt.me/rstudio/deb/jammy",
+    "expected_suite": "jammy",
+    "expected_key_url": "https://mirror.mwt.me/zoom/gpgkey",
+    "expected_package": "rstudio"
+  },
+  {
+    "name": "zoom-retry-second-source",
+    "page_url": "https://mirror.mwt.me/zoom/",
+    "page_file": "webpages/zoom-unofficial.html",
+    "page_source": "saved webpage fixture",
+    "target": { "OSName": "ubuntu", "Codename": "jammy", "Architecture": "amd64" },
+    "query": "zoom",
+    "package_files": {
+      "https://mirror.mwt.me/zoom/deb|any": "packages/zoom-real.txt"
+    },
+    "available_packages": {
+      "https://mirror.mwt.me/rstudio/deb/jammy|jammy": ["rstudio"]
+    },
+    "packages_source": "saved zoom-real.txt + synthetic rstudio",
+    "evidence_note": "Native jammy rstudio source misses zoom, so discovery retries the generic any zoom source.",
+    "expected_uri": "https://mirror.mwt.me/zoom/deb",
+    "expected_suite": "any",
+    "expected_key_url": "https://mirror.mwt.me/zoom/gpgkey",
+    "expected_package": "zoom",
+    "expected_logs": [
+      "source=https://mirror.mwt.me/rstudio/deb/jammy suite=jammy reason=no matching package"
+    ]
+  },
+  {
+    "name": "jetbrains-goland",
+    "page_url": "https://github.com/JonasGroeger/jetbrains-ppa",
+    "page_file": "webpages/jetbrains-unofficial.html",
+    "page_source": "saved webpage fixture",
+    "target": { "OSName": "ubuntu", "Codename": "noble", "Architecture": "amd64" },
+    "query": "goland",
+    "package_files": {
+      "http://jetbrains-ppa.s3-website.eu-central-1.amazonaws.com|any": "packages/jetbrains-real.txt"
+    },
+    "packages_source": "saved Packages fixture",
+    "evidence_note": "Saved repository page HTML and saved jetbrains-real.txt Packages fixture.",
+    "expected_uri": "http://jetbrains-ppa.s3-website.eu-central-1.amazonaws.com",
+    "expected_suite": "any",
+    "expected_key_url": "https://s3.eu-central-1.amazonaws.com/jetbrains-ppa/0xA6E8698A.pub.asc",
+    "expected_package": "goland"
+  },
+  {
+    "name": "mint-noble",
+    "page_url": "https://docs.docker.com/engine/install/ubuntu/",
+    "page_file": "webpages/docker-official.html",
+    "page_source": "saved webpage fixture",
+    "target": { "OSName": "ubuntu", "Codename": "noble", "Architecture": "amd64" },
+    "os_release": "ID=linuxmint\nVERSION_CODENAME=zena\nUBUNTU_CODENAME=noble\n",
+    "query": "docker-ce",
+    "available_packages": {
+      "https://download.docker.com/linux/ubuntu|noble": ["docker-ce", "docker-ce-cli"]
+    },
+    "packages_source": "synthetic",
+    "evidence_note": "VERSION_CODENAME appears before UBUNTU_CODENAME to verify base codename precedence; downstream APT Packages index is synthetic.",
+    "expected_uri": "https://download.docker.com/linux/ubuntu",
+    "expected_suite": "noble",
+    "expected_key_url": "https://download.docker.com/linux/ubuntu/gpg",
+    "expected_package": "docker-ce"
+  },
+  {
+    "name": "tailscale-noble-rejected",
+    "page_url": "https://tailscale.com/download/linux",
+    "page_file": "webpages/tailscale-official.html",
+    "page_source": "saved webpage fixture",
+    "target": { "OSName": "ubuntu", "Codename": "noble", "Architecture": "amd64" },
+    "query": "tailscale",
+    "linked_responses": {
+      "https://pkgs.tailscale.com/stable/ubuntu/jammy.tailscale-keyring.list": "lists/jammy.list"
+    },
+    "synthetic_links": {
+      "https://tailscale.com/install.sh": "#!/bin/sh\n# synthetic empty stub: live install.sh is not saved in fixtures\n"
+    },
+    "package_files": {
+      "https://pkgs.tailscale.com/stable/ubuntu|jammy": "packages/tailscale-real.txt"
+    },
+    "packages_source": "saved Packages fixture",
+    "evidence_note": "Saved DOM exposes jammy only (focal lives in script JSON); Jammy must be rejected on Noble. install.sh is a synthetic empty stub.",
+    "expected_error": "incompatible release suite",
+    "expected_logs": [
+      "source=https://pkgs.tailscale.com/stable/ubuntu suite=jammy reason=incompatible release suite (skipped)",
+      "reason=no compatible candidates"
+    ]
+  },
+  {
+    "name": "incompatible-arch-1password-arm64",
+    "page_url": "https://support.1password.com/install-linux/",
+    "page_file": "webpages/1password-official.html",
+    "page_source": "saved webpage fixture",
+    "target": { "OSName": "ubuntu", "Codename": "noble", "Architecture": "arm64" },
+    "query": "1password",
+    "available_packages": {
+      "https://downloads.1password.com/linux/debian/amd64|stable": ["1password"]
+    },
+    "packages_source": "synthetic",
+    "evidence_note": "Saved HTML lists arch=amd64 only; parseSources omits entries excluding arm64 so Finder reports no compatible candidates. Downstream package list is synthetic.",
+    "expected_error": "no compatible candidates",
+    "expected_logs": [
+      "reason=no compatible candidates"
+    ]
+  },
+  {
+    "name": "ambiguous-keys",
+    "page_url": "https://ambig.example/install",
+    "page_html": "<html><body><pre>curl -fsSL https://ambig.example/one.gpg\ncurl -fsSL https://ambig.example/two.gpg\ndeb https://ambig.example/apt noble main</pre></body></html>",
+    "page_source": "synthetic HTML",
+    "target": { "OSName": "ubuntu", "Codename": "noble", "Architecture": "amd64" },
+    "query": "demo",
+    "available_packages": {
+      "https://ambig.example/apt|noble": ["demo"]
+    },
+    "packages_source": "synthetic",
+    "evidence_note": "Synthetic HTML with two same-host keys and one source lacking local key filenames, path prefix, or suite disambiguators.",
+    "expected_error": "ambiguous key/source pair",
+    "expected_logs": [
+      "reason=ambiguous key/source pair",
+      "reason=no compatible candidates"
+    ]
+  },
+  {
+    "name": "missing-metadata-github-cli",
+    "page_url": "https://github.com/cli/cli/blob/trunk/docs/install_linux.md",
+    "page_file": "webpages/github-cli-official.html",
+    "page_source": "saved webpage fixture",
+    "target": { "OSName": "ubuntu", "Codename": "noble", "Architecture": "amd64" },
+    "query": "gh",
+    "packages_source": "none",
+    "evidence_note": "Saved GitHub HTML embeds rendered markdown inside script JSON only; static DOM extraction refuses script payloads.",
+    "expected_error": "no compatible candidates",
+    "expected_logs": [
+      "reason=no compatible candidates"
+    ]
+  },
+  {
+    "name": "missing-metadata-postgresql-key-only",
+    "page_url": "https://www.postgresql.org/download/linux/ubuntu/",
+    "page_file": "webpages/postgresql-official.html",
+    "page_source": "saved webpage fixture",
+    "target": { "OSName": "ubuntu", "Codename": "noble", "Architecture": "amd64" },
+    "query": "postgresql",
+    "packages_source": "none",
+    "evidence_note": "Saved HTML contains a signing key command without a static APT source entry.",
+    "expected_error": "no compatible candidates",
+    "expected_logs": [
+      "reason=no compatible candidates"
+    ]
+  },
+  {
+    "name": "no-match-docker",
+    "page_url": "https://docs.docker.com/engine/install/ubuntu/",
+    "page_file": "webpages/docker-official.html",
+    "page_source": "saved webpage fixture",
+    "target": { "OSName": "ubuntu", "Codename": "noble", "Architecture": "amd64" },
+    "query": "nonexistent-pkg",
+    "available_packages": {
+      "https://download.docker.com/linux/ubuntu|noble": ["docker-ce", "docker-ce-cli", "containerd.io"]
+    },
+    "packages_source": "synthetic",
+    "evidence_note": "Saved vendor HTML with synthetic downstream package list that does not supply the requested package.",
+    "expected_error": "no matching package",
+    "expected_logs": [
+      "source=https://download.docker.com/linux/ubuntu suite=noble reason=no matching package"
+    ]
+  }
+]

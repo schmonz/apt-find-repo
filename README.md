@@ -1,32 +1,76 @@
 # apt-find-repo
 
-Automatically find and configure third-party APT repositories.
+Find a compatible signed APT repository that actually supplies a requested package, preview the configuration, and write modern deb822 files without overwriting existing config.
 
 ## Quick Start
 
-Already found docs about a repo?
+Preview an explicit documentation page without root or `ddgr`:
 
 ```sh
-$ sudo apt-find-repo jetbrains https://github.com/JonasGroeger/jetbrains-ppa
+$ apt-find-repo --dry-run goland https://github.com/JonasGroeger/jetbrains-ppa
+```
+
+Install after reviewing the preview (prefix match by default, or `--exact` for an exact package name):
+
+```sh
+$ sudo apt-find-repo --exact goland https://github.com/JonasGroeger/jetbrains-ppa
 $ sudo apt update
 $ sudo apt install goland
 ```
 
-Need help finding one?
+Search automatically (requires `ddgr`):
 
 ```sh
+$ apt-find-repo --dry-run 'tailscale*'
 $ sudo apt-find-repo tailscale
 $ sudo apt update
 $ sudo apt install tailscale
 ```
 
-## Features
+Pass `-v` to print skipped/rejected candidates, fetch/verification failures, and installation details to stderr.
 
-- **Security**: Rejects repos without GPG keys, shows its work with `-v`, commits changes with `etckeeper` (if available)
-- **Discovery**: Prioritizes official sources over how-to sites
-- **Applicability**: Detects distro and arch, maps Debian to nearest Ubuntu, maps Ubuntu non-LTS to nearest LTS as fallback
-- **Validity**: Filters incompatible sources, confirms existence of requested package in repo
-- **Modernity**: Writes keys to `/etc/apt/keyrings/`, deb822 format to `/etc/apt/sources.list.d/`
+## Matching, Preview, and Installation
+
+- **Package matching**: Only `*` and `?` act as wildcards; other characters (such as `+`, `.`, `[`, and `]`) match literally against the full package name. A bare name without wildcards gets `*` appended for prefix matching (for example, `tailscale` becomes `tailscale*`) unless `--exact` is passed. `--exact` rejects patterns containing `*` or `?`.
+- **Preview (`--dry-run`)**: Prints the verified page URL, repository URI, suite, components (if any), verified architecture, matched package names, key URL, primary OpenPGP fingerprint, any fallback label, destination key and `.sources` paths, and the exact deb822 stanza that would be written. Requires no root access and does not touch `/etc/apt/`.
+- **Safe writes**: Without `--dry-run`, installation requires root (`sudo`), writes the key to `/etc/apt/keyrings/<name>.{asc,gpg}` and the deb822 source to `/etc/apt/sources.list.d/<name>.sources` via temporary files, syncs, and publishes with hard links so existing files are never overwritten. If publishing the `.sources` file fails, rollback removes the key only if its file identity still matches. If `etckeeper` is installed and `/etc/.git` exists, commits are run before and after installation.
+- **No overwrite**: If either target file already exists, `apt-find-repo` fails rather than replacing it.
+
+## Fallback and Prerelease Policy
+
+- **Release detection**: Reads `/etc/os-release` and prefers a nonempty `UBUNTU_CODENAME` over `VERSION_CODENAME` regardless of line order (so Ubuntu-based derivatives such as Linux Mint 22 `zena` target `ubuntu/noble`). Uses `dpkg --print-architecture` for the target architecture.
+- **Ordinary third-party repositories**: Accept only the native codename, generic suites (`<os>`, `stable`, `any`), or generic flat suites (`/`, `./`, `.../stable/`, `.../any/` with no incompatible release codename in the URI path). No cross-release fallback is invented for non-PPA sources.
+- **Ubuntu PPAs (`ppa.launchpad.net`, `ppa.launchpadcontent.net`)**: Allow known Debian-to-Ubuntu mappings (`trixie`->`noble`, `bookworm`->`jammy`, `bullseye`->`focal`, `buster`->`bionic`, `stretch`->`xenial`) and known non-LTS-to-nearest-past-LTS fallbacks (for example, `questing`->`noble`). Unknown non-LTS Ubuntu releases and unmapped Debian or derivative codenames receive no fallback. Any fallback used is labeled in the `Fallback:` summary line.
+- **Ranking**: Native suites are tried before generic suites, which are tried before labeled fallbacks; encounter order breaks ties. Discovery continues past valid repositories that do not supply the requested package.
+- **Prerelease exclusion**: Channels containing tokens such as `alpha`, `beta`, `canary`, `candidate`, `daily`, `dev`, `devel`, `edge`, `experimental`, `insider`, `insiders`, `next`, `nightly`, `preview`, `rc`, `snapshot`, `testing`, or `unstable` are excluded unless the same token appears in the host or path (not query or fragment) of an explicit URL argument.
+
+## Provenance and Trust Limits
+
+- **What is verified**: Static DOM/text extraction never executes JavaScript or shell commands. Downloaded keys must parse under GnuPG as a single OpenPGP public key (rejecting secret keys, garbage, trailing data, and multiple primary keys). For PPAs, the key fingerprint must match the Launchpad API's `signing_key_fingerprint`. Each candidate is checked inside a fresh isolated temporary APT environment (`Signed-By` only, rejecting trust-override options such as `trusted=yes`, `allow-insecure`, `allow-weak`, `allow-downgrade-to-insecure`, `check-valid-until`, and `check-date`, running `apt-get update --error-on=any` and `apt-cache dumpavail` with `Acquire::Retries "0"` and host status/sources/hooks isolated), and at least one package matching the pattern must exist for the target architecture or `all`.
+- **What is NOT verified**: Cryptographic verification proves repository metadata matches the key advertised by the discovered page (or Launchpad API for PPAs). It does **not** prove the webpage itself is authoritative or that the third-party software is trustworthy. Always inspect the `--dry-run` summary (especially `Page`, `URI`, `Key URL`, `Fingerprint`, `Fallback`, and `Packages`) before installing with `sudo`.
+- **Static extraction limit**: Pages whose installation instructions exist only inside `<script>` JSON or require JavaScript execution produce no candidates.
+
+## Requirements
+
+- **Linux with APT and dpkg**: `apt-get`, `apt-cache`, and `dpkg`
+- **GnuPG**: `gpg` (used for key inspection)
+- **`ddgr`**: Required only when omitting `[url]` for web search (`apt install ddgr`)
+- **`etckeeper`** (optional): Automatic `/etc` commits before and after installation
+- **Root access (`sudo`)**: Required only when writing files to `/etc/apt/` (not required for `--dry-run`)
+
+## Discovery Budgets
+
+- Overall discovery timeout: `90s`
+- Per-request HTTP fetch timeout: `15s` (HTTP/HTTPS only including redirects, max 10 redirects, HTTP `200 OK` only, max `8 MiB` decoded body)
+- `ddgr` search timeout: `15s` (requests `25` results, keeps up to `10` ranked URLs)
+- Per-page linked documents (`.list`, `.sources`, scripts): max `8`, depth capped at 1 script level and 1 list level
+- Per-page candidate verification cap: max `32` (candidates beyond the cap on an earlier page remain eligible if seen again on a later page)
+- Per-candidate APT retries: `0` (`Acquire::Retries "0"`)
+
+## Exit Status
+
+- `0`: Preview printed (`--dry-run`), repository installed, or help displayed (`-h`/`--help`).
+- `1`: Invalid arguments or flags, wildcards with `--exact`, unsafe package name, missing required tool (`ddgr`, `gpg`, `apt-get`, `apt-cache`, `dpkg`), search failure, discovery timeout or exhaustion (prints checked page/source counts, confirmed misses, verification failures, reason counts, and `-v` hint), missing root without `--dry-run`, existing file conflict, or write failure.
 
 ## Installation
 
@@ -44,17 +88,13 @@ $ make deb
 $ sudo dpkg -i apt-find-repo_*.deb
 ```
 
-## Requirements
-
-- **Debian-based system** - Ubuntu, Debian, Pop!_OS, etc.
-- **root access** - Modifies `/etc/apt/`
-- `ddgr` - DuckDuckGo search (`apt install ddgr`)
-- `etckeeper` (optional) - Automatic change tracking
-
 ## Supported Repository Types
 
-- Official vendor repositories (Docker, Tailscale, Brave, etc.)
-- Ubuntu PPAs (ppa:owner/name)
-- OpenBuildService repos (build.opensuse.org)
-- GitHub-hosted APT repos
-- Self-hosted repos with standard structure
+- Official vendor repositories (one-line `deb` and deb822 `.sources`, standard and flat)
+- Ubuntu PPAs (`ppa:owner/name`)
+- OpenBuildService repositories (e.g., Kubernetes `pkgs.k8s.io`)
+- GitHub-hosted and self-hosted APT repositories with static instructions
+
+## Development and Testing
+
+See [TESTING.md](TESTING.md) for offline test commands, fixture corpus details, verified APT versions, and manual live checks. See [docs/CLAUDE.md](docs/CLAUDE.md) for architecture and contributor guidance.

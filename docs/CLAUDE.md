@@ -1,116 +1,88 @@
 # CLAUDE.md
 
-This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
+Contributor guidance for `apt-find-repo`.
 
 ## Project Overview
 
-`apt-find-repo` is a Go CLI tool that automatically discovers and adds third-party APT repositories from web pages. It scrapes web pages to find GPG keys and deb source lines, matches them together, fetches package lists, and optionally configures the repository on a Debian-based system.
+`apt-find-repo` is a Go CLI tool (Go 1.21+, Linux with APT, `dpkg`, and GnuPG) that discovers a compatible signed third-party APT repository supplying a requested package, verifies it inside an isolated temporary APT environment, previews the result with `--dry-run`, and publishes key and deb822 `.sources` files without overwriting existing files.
+
+## CLI Interface
+
+```text
+apt-find-repo [-v] [--dry-run] [--exact] <package-glob> [url]
+```
+
+- Bare names without `*` or `?` get `*` appended for prefix matching unless `--exact` is passed.
+- `--exact` rejects patterns containing `*` or `?`.
+- Only `*` and `?` act as wildcards; all other characters match literally against the full package name.
+- `--dry-run` prints the provenance summary, target paths, and rendered deb822 stanza without requiring root or writing to `/etc/apt/`.
+- `-v` logs discovery decisions, skipped candidates, verification failures, and install details to stderr.
+- Omitting `[url]` invokes `ddgr` to search the web. Supplying `[url]` bypasses `ddgr`.
+
+Examples:
+
+```sh
+apt-find-repo --dry-run goland https://github.com/JonasGroeger/jetbrains-ppa
+sudo apt-find-repo --exact goland https://github.com/JonasGroeger/jetbrains-ppa
+apt-find-repo --dry-run 'tailscale*'
+sudo apt-find-repo tailscale
+```
+
+Exit status is `0` on success (preview, install, or help) and `1` on error.
+
+## Architecture
+
+Keep installation strictly separate from `internal/finder/` so discovery tests can never write to `/etc/apt/`.
+
+### `cmd/apt-find-repo/`
+
+- `main.go`: Parses flags, wires `DetectSystem`, `NewFetch`, `Search`, `NewVerifier`, and `Finder.Find`, prints provenance summary (`Page`, `URI`, `Suite`, optional `Components`, `Architecture`, `Packages`, `Key URL`, `Fingerprint`, optional `Fallback`), handles `--dry-run`, and runs optional `etckeeper` commits before/after installation when `/etc/.git` exists.
+- `install.go`: Sanitizes base names, renders install plans, verifies target key/source paths do not exist, writes temp files with `fsync`, publishes via hard links (`os.Link`) so competing writers are never clobbered, and rolls back a newly linked key only if its file identity still matches.
+
+### `internal/finder/`
+
+- `system.go`: Reads `/etc/os-release` once (nonempty `UBUNTU_CODENAME` overrides `VERSION_CODENAME` regardless of line order), runs `dpkg --print-architecture`, and computes `allowedSuites` (ordinary sources: native codename only; PPAs: native or mapped Debian-to-Ubuntu codename plus known non-LTS-to-nearest-past-LTS fallback, with no invented fallbacks; generic suites are handled in `validation.go`).
+- `source.go`: Parses one-line and deb822 APT sources into structured `Source` values and renders `Signed-By` deb822 stanzas. Omits disabled entries, `deb-src`-only entries, and entries excluding `sys.Architecture`; rejects trust-override options (`trusted`, `allow-insecure`, `allow-weak`, `allow-downgrade-to-insecure`, `check-valid-until`, `check-date`), placeholders, unresolved expressions, and control characters.
+- `validation.go`: Pairs signing keys with sources inside one instruction group (`pair`), filters/ranks candidates (`rankCandidates`: native > generic > labeled fallback, encounter order breaks ties), enforces prerelease channel exclusion unless allowed by an explicit URL host/path token, and checks root privileges (`CheckPrivileges`).
+- `parser.go`: Deterministic static HTML/text extraction into instruction-scoped `Evidence` groups (`Keys`, `Sources`, `Lists`, `Scripts`, `PPAs`). Excludes `<script>`/`<style>` payloads; never executes JavaScript or shell commands.
+- `ppa.go`: Resolves explicit `ppa:owner/name` references via one Launchpad API call and binds the archive's 40-hex `signing_key_fingerprint` to its keyserver URL and `ppa.launchpadcontent.net` source.
+- `fetch.go`: Bounded HTTP(S) fetcher (`15s` timeout, HTTP/HTTPS only including redirects, max 10 redirects, HTTP `200 OK`, `8 MiB` decoded body limit).
+- `search.go`: Runs `ddgr` (`15s` timeout, requests `25` results), excludes low-signal/tutorial hosts with host/path boundary checks, prefers hostname label matches, and returns up to `10` URLs.
+- `key.go`: Validates OpenPGP public key bytes via `gpg --show-keys` in an isolated temp homedir. Requires exactly one primary public key fingerprint; rejects secret keys, garbage, trailing data, and multiple keys; preserves subkeys; derives `.asc` or `.gpg` from validated bytes.
+- `apt.go`: Runs `apt-get update --error-on=any` and `apt-cache dumpavail` inside a fresh temporary APT root (`APT_CONFIG` override, host sources/status/hooks isolated, `Acquire::Retries "0"`, `Acquire::http::Timeout "15"`, `Acquire::https::Timeout "15"`, insecure/weak/unauthenticated repos disabled). Uses `_apt` sandbox permissions when running as root.
+- `packages.go`: Streams Debian `Packages`/`dumpavail` records filtered to target architecture or `all`, and performs literal-safe `*`/`?` glob matching against complete package names.
+- `discover.go`: `Finder.Find` and `NewVerifier` orchestration, retries past confirmed misses and non-fatal verification failures, enforces budgets (`90s` overall, `30s` per-candidate APT verification timeout, `8` linked docs/scripts/PPA lookups per page, 1 script level + 1 list level, `32` candidates/page without permanently discarding overflow seen on later pages), stops immediately on cancellation/discovery deadline/`exec.ErrNotFound`, and formats exhaustion/timeout errors with counts and reasons.
+
+## Provenance, Trust Limits, and Dependencies
+
+- Runtime dependencies: `apt-get`, `apt-cache`, `dpkg`, `gpg`. `ddgr` is required only when `[url]` is omitted. `etckeeper` is optional. Root is required only for writes to `/etc/apt/`.
+- Go dependency: `github.com/PuerkitoBio/goquery` (standard library otherwise).
+- Verification proves metadata matches the key advertised on the page (or Launchpad API for PPAs), not that the page or software is trustworthy. Keep `--dry-run` prominent in user guidance.
 
 ## Build and Test Commands
 
-Requires Go 1.21 or later.
+```sh
+# Offline verification suite (default, no root, never touches /etc/apt/)
+go test -count=1 ./...
+go test -race ./...
+go vet ./...
+go build ./...
+git diff --check
 
-```bash
-# Build the binary
+# Focused acceptance corpus and loopback full-path test
+go test ./internal/finder -run 'DiscoveryCorpus|VerifiedDiscovery' -v
+
+# Build binary / Debian package / manpage preview
 make build
-# or: go build -o apt-find-repo
-
-# Run the tool (list packages from a repo)
-./apt-find-repo https://github.com/user/repo-name
-
-# Run with verbose output (helpful for debugging)
-./apt-find-repo -v https://github.com/user/repo-name
-
-# Add a repository to the system (requires root)
-sudo ./apt-find-repo https://github.com/user/repo-name add
-
-# Run all tests
-make test
-# or: go test -v ./...
-
-# Run specific tests
-go test -v -run TestParseRepoPage
-go test -v -run TestNormalizeKey
-go test -v -run TestParsePackagesFile
-go test -v -run TestMatchKeysToSources
-
-# Clean build artifacts
-make clean
-
-# Install to system (requires root)
-sudo make install
-
-# Build Debian package
 make deb
+make man
+
+# Manual live Launchpad PPA lookup (never run in CI)
+APT_FIND_REPO_LIVE_PPA=ppa:owner/name go test -tags=integration -count=1 ./internal/finder -run TestLivePPACandidates -v
 ```
 
-## Code Architecture
+Verified environments (2026-12-18, see [testdata/apt/README.md](../testdata/apt/README.md)):
+- Host: Go `1.26.0`, `gpg 2.4.8`, `apt 3.2.2 (amd64)`, `dpkg 1.23.7 (amd64)`
+- Container (`ubuntu:24.04`, `--network=none`): `apt 2.8.4 (amd64)`, both unprivileged and root `_apt` sandbox modes
 
-### Main Flow (main.go)
-
-The program follows this pipeline:
-
-1. **Fetch**: Downloads the web page from the provided URL
-2. **Parse**: Extracts GPG key URLs and deb source lines using `parseRepoPage()`
-3. **Match**: Pairs keys with sources by domain using `matchKeysToSources()`
-4. **Execute**: Either lists packages or adds the repository
-
-Two modes of operation:
-- **List mode** (default): Fetches and displays available packages from the repository
-- **Add mode** (`add` argument): Installs the repository to the system (requires root)
-
-### Module Breakdown
-
-**main.go**
-- Entry point and orchestration
-- `parseRepoPage()`: Scrapes HTML to find GPG keys and deb lines
-- `findGPGKeys()`: Extracts URLs ending in .gpg, .asc, .key
-- `findDebLines()`: Extracts deb source lines from code blocks and text
-- `extractRepoName()`: Derives repository name from URL (e.g., GitHub repo name)
-
-**validation.go**
-- System validation and configuration generation
-- `matchKeysToSources()`: Domain-based matching algorithm to pair keys with sources
-- `generateKeyPath()`: Creates filesystem path for keys in /etc/apt/keyrings/
-- `generateSourcesEntry()`: Converts deb lines to modern deb822 format (.sources files)
-- `checkPrivileges()`, `checkDebianSystem()`, `checkAptDirectories()`: Pre-flight checks
-- `checkConflicts()`: Prevents overwriting existing repository configurations
-
-**packages.go**
-- Package list fetching and parsing
-- `parseDebLine()`: Parses deb source lines to extract URL, distribution, and component
-- `fetchPackageList()`: Downloads Packages.gz or Packages files from the repository
-- `parsePackagesFile()`: Extracts package names from Debian Packages file format
-
-**key.go**
-- GPG key handling
-- `detectKeyFormat()`: Identifies armored vs binary PGP key formats
-- `normalizeKey()`: Ensures keys are in apt-compatible format
-- `fetchKey()`: Downloads GPG keys from URLs
-
-### Key Design Decisions
-
-- **Domain Matching**: Keys and sources are paired by matching their URL domains. This handles cases where a page describes multiple repositories or has multiple keys.
-- **Modern APT Format**: Generates deb822 .sources files instead of legacy one-line-style sources.list entries.
-- **Format Flexibility**: Handles GPG keys in multiple formats (armored .asc, binary .gpg, dearmored).
-- **Fallback Fetching**: When finding deb lines, follows .list file URLs referenced in curl/wget commands.
-- **Package Discovery**: Tries multiple architectures (amd64, all) and both compressed (.gz) and uncompressed Packages files.
-
-### Test Structure
-
-Tests use table-driven patterns with testdata files in testdata/ (organized into keys/, packages/, and webpages/ subdirectories):
-- `packages_test.go`: Tests package file parsing with various Packages file formats
-- `key_normalize_test.go`: Tests key format detection and normalization (armored, binary, dearmored)
-- `repo_finder_test.go`: Tests HTML parsing and matching logic against real-world examples
-- `validation_test.go`: Tests system checks and file generation logic
-
-## Dependencies
-
-- `github.com/PuerkitoBio/goquery`: HTML parsing and DOM traversal
-- Standard library only otherwise
-
-## Development Notes
-
-- The tool is designed to work with free-form web pages (like GitHub READMEs) that describe how to add repositories
-- Regex patterns in `findGPGKeys()` and `findDebLines()` are intentionally permissive to handle varied documentation styles
-- The code prioritizes finding configuration in `<code>` and `<pre>` blocks over plain text for accuracy
+See [TESTING.md](../TESTING.md) for CI details and instructions on reducing a new failure to a fixture without committing machine logs, private URLs, or private keys.

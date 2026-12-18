@@ -1,120 +1,184 @@
-.TH APT-FIND-REPO 1 "January 2026" "apt-find-repo 0.2.0" "User Commands"
+.TH APT-FIND-REPO 1 "December 2026" "apt-find-repo 0.2.0" "User Commands"
 .SH NAME
-apt-find-repo \- automatically find and configure third-party APT repositories
+apt-find-repo \- find, verify, preview, and configure third-party APT repositories
 .SH SYNOPSIS
 .B apt-find-repo
 [\fB\-v\fR]
-.I package
+[\fB\-\-dry\-run\fR]
+[\fB\-\-exact\fR]
+.I package\-glob
 [\fIurl\fR]
 .SH DESCRIPTION
 .B apt-find-repo
-automatically discovers and configures third-party APT repositories.
-Given a package name, it searches DuckDuckGo for official repository pages,
-extracts GPG keys and source entries, validates the repository, and configures
-it on your system.
+discovers a compatible signed third-party APT repository, verifies that it
+supplies packages matching
+.IR package\-glob
+inside an isolated temporary APT environment, prints a provenance summary,
+and writes deb822 configuration without overwriting existing files.
+.PP
+Static extraction never executes JavaScript or shell commands. Pages that
+embed installation instructions solely inside \fB<script>\fR JSON produce no
+candidates.
 .SH OPTIONS
 .TP
 .B \-v
-Verbose output. Shows search queries, URLs tried, GPG key URLs, source entries,
-package discovery, and installation progress.
+Verbose output to stderr. Logs skipped or rejected candidates, fetch and
+verification failures, and installation progress.
 .TP
-.I package
-Package name to search for. Automatically gets wildcard suffix for prefix
-matching (e.g., \fBnoson\fR becomes \fBnoson*\fR to match \fBnoson-app\fR).
+.B \-\-dry\-run
+Verify and preview the repository summary, destination paths, and rendered
+deb822 stanza without requiring root privileges or modifying \fI/etc/apt/\fR.
+.TP
+.B \-\-exact
+Match the exact package name instead of appending a trailing \fB*\fR wildcard.
+Wildcards (\fB*\fR and \fB?\fR) are rejected when \fB\-\-exact\fR is set.
+.TP
+.I package\-glob
+Package name or glob pattern. Only \fB*\fR and \fB?\fR act as wildcards; all
+other characters match literally against the full package name. A bare name
+without wildcards gets \fB*\fR appended for prefix matching unless
+\fB\-\-exact\fR is given.
 .TP
 .I url
-Optional URL of a web page containing repository installation instructions.
-If omitted, performs automatic web search.
-.SH FEATURES
+Optional HTTP(S) URL of a page containing repository installation
+instructions. When omitted, \fBddgr\fR is used to search the web.
+.SH PROVENANCE, FALLBACK, AND TRUST LIMITS
+Keys must parse under GnuPG as a single OpenPGP public key (secret keys,
+garbage, trailing data, and multiple primary keys are rejected). For PPAs,
+the downloaded key fingerprint must match the Launchpad API
+\fBsigning_key_fingerprint\fR. Each candidate is verified with
+\fBSigned-By\fR only using \fBapt-get update \-\-error-on=any\fR and
+\fBapt-cache dumpavail\fR inside a temporary APT root with host sources,
+status, and hooks isolated. Trust-override options (\fBtrusted=yes\fR,
+\fBallow-insecure\fR, \fBallow-weak\fR, \fBallow-downgrade-to-insecure\fR,
+\fBcheck\-valid\-until\fR, \fBcheck\-date\fR, \fBvalid\-until\-min\fR,
+\fBvalid\-until\-max\fR, \fBdate\-max\-future\fR) are rejected.
 .PP
-\fBSecurity:\fR Rejects repos without GPG keys, shows its work with -v,
-commits changes with etckeeper (if available).
+Verification proves repository metadata matches the key advertised on the
+discovered page (or Launchpad API for PPAs). It does not prove the webpage is
+official or that third-party packages are benign. Review \fB\-\-dry\-run\fR
+output before running with \fBsudo\fR.
 .PP
-\fBDiscovery:\fR Prioritizes official sources over how-to sites.
+\fB/etc/os-release\fR prefers a nonempty \fBUBUNTU_CODENAME\fR over
+\fBVERSION_CODENAME\fR regardless of line order (for example, Linux Mint 22
+\fBzena\fR targets Ubuntu \fBnoble\fR). Ordinary sources allow only the native
+codename, generic suites (\fI<os>\fR, \fBstable\fR, \fBany\fR), or generic
+flat suites without an incompatible codename in the URI path.
+Non-LTS-to-LTS fallbacks and Debian-to-Ubuntu mappings apply only to Ubuntu
+PPAs (\fBppa.launchpad.net\fR, \fBppa.launchpadcontent.net\fR) and are labeled
+in the \fBFallback:\fR line; unknown releases receive no invented fallback.
+Candidates are tried in order: native, generic, then labeled fallback.
 .PP
-\fBApplicability:\fR Detects distro and arch, maps Debian to nearest Ubuntu,
-maps Ubuntu non-LTS to nearest LTS as fallback.
-.PP
-\fBValidity:\fR Filters incompatible sources, confirms existence of requested
-package in repo.
-.PP
-\fBModernity:\fR Writes keys to /etc/apt/keyrings/, deb822 format to
-/etc/apt/sources.list.d/.
+Prerelease channels (\fBalpha\fR, \fBbeta\fR, \fBcanary\fR, \fBcandidate\fR,
+\fBdaily\fR, \fBdev\fR, \fBdevel\fR, \fBedge\fR, \fBexperimental\fR,
+\fBinsider\fR, \fBinsiders\fR, \fBmainline\fR, \fBnext\fR, \fBnightly\fR,
+\fBpre\-release\fR, \fBprerelease\fR, \fBpreview\fR, \fBrc\fR, \fBsnapshot\fR,
+\fBstaging\fR, \fBtesting\fR, \fBunstable\fR) are excluded unless
+the token appears in the host or path (not query or fragment) of an explicit
+URL argument.
 .SH EXAMPLES
-Already found docs about a repo?
+Preview an explicit documentation page (no root or \fBddgr\fR needed):
 .PP
 .nf
 .RS
-sudo apt-find-repo jetbrains https://github.com/JonasGroeger/jetbrains-ppa
+apt-find-repo \-\-dry\-run goland https://github.com/JonasGroeger/jetbrains-ppa
+.RE
+.fi
+.PP
+Install an exact package name from an explicit page:
+.PP
+.nf
+.RS
+sudo apt-find-repo \-\-exact goland https://github.com/JonasGroeger/jetbrains-ppa
 sudo apt update
 sudo apt install goland
 .RE
 .fi
 .PP
-Need help finding one?
+Search automatically with a prefix glob (requires \fBddgr\fR):
 .PP
 .nf
 .RS
+apt-find-repo \-\-dry\-run 'tailscale*'
 sudo apt-find-repo tailscale
 sudo apt update
 sudo apt install tailscale
 .RE
 .fi
+.SH BUDGETS
+.TP
+.B Overall discovery
+90 seconds total deadline.
+.TP
+.B HTTP fetches
+15 seconds per request, HTTP(S) only (including redirects), up to 10
+redirects, HTTP 200 OK only, 8 MiB decoded body limit.
+.TP
+.B Search (\fBddgr\fR)
+15 seconds timeout; requests 25 results and keeps up to 10 ranked URLs.
+.TP
+.B Per page
+At most 8 linked documents (1 script level and 1 list level) and at most 32
+candidates verified per page. Candidates beyond the cap remain eligible if
+seen again on a later page.
+.TP
+.B APT verification
+30 seconds per-candidate timeout, \fBAcquire::Retries "0"\fR,
+\fBAcquire::http::Timeout "15"\fR, and \fBAcquire::https::Timeout "15"\fR.
 .SH FILES
 .TP
-.I /etc/apt/keyrings/*.gpg
-GPG signing keys for third-party repositories.
+.IR /etc/apt/keyrings/*.gpg ", " /etc/apt/keyrings/*.asc
+Validated OpenPGP signing keys (never overwritten).
 .TP
 .I /etc/apt/sources.list.d/*.sources
-Repository source entries in deb822 format.
+Repository source entries in deb822 format (never overwritten).
 .SH REQUIREMENTS
 .TP
-.B Debian-based system
-Ubuntu, Debian, Pop!_OS, or similar APT-based distributions.
+.B Linux with APT and dpkg
+\fBapt-get\fR, \fBapt-cache\fR, and \fBdpkg\fR.
 .TP
-.B root access
-Required for modifying /etc/apt/ configuration.
+.B GnuPG
+\fBgpg\fR for OpenPGP public key inspection.
 .TP
 .B ddgr
-DuckDuckGo search tool (apt install ddgr).
+Required only when omitting \fIurl\fR for web search (\fBapt install ddgr\fR).
 .TP
 .B etckeeper
-(optional) Automatic change tracking.
-.SH SUPPORTED REPOSITORY TYPES
-.IP \(bu 2
-Official vendor repositories (Docker, Tailscale, Brave, etc.)
-.IP \(bu 2
-Ubuntu PPAs (ppa:owner/name)
-.IP \(bu 2
-OpenBuildService repos (build.opensuse.org)
-.IP \(bu 2
-GitHub-hosted APT repos
-.IP \(bu 2
-Self-hosted repos with standard structure
+Optional automatic change tracking when \fI/etc/.git\fR exists.
+.TP
+.B root access
+Required only when writing files under \fI/etc/apt/\fR (not required with
+\fB\-\-dry\-run\fR).
 .SH EXIT STATUS
 .TP
 .B 0
-Success
+Success (preview printed, repository installed, or help displayed).
 .TP
 .B 1
-Error occurred (repository not found, missing GPG key, permission denied, etc.)
+Error (invalid flags or arguments, wildcards with \fB\-\-exact\fR, unsafe
+package name, missing dependency, search failure, discovery timeout or
+exhaustion with counts and reason summary, missing root without
+\fB\-\-dry\-run\fR, existing file conflict, or write failure).
 .SH NOTES
-The tool requires root privileges (via \fBsudo\fR) to write system
-configuration files in \fI/etc/apt/\fR.
+Temporary files are synced and published with hard links so existing keys or
+\fB.sources\fR files are never overwritten. If publishing the \fB.sources\fR
+file fails, rollback removes the newly created key only if its file identity
+still matches.
 .PP
-Repository keys and sources are validated before installation. If a key or
-sources file already exists at the target location, the command will fail
-rather than overwrite existing configuration.
-.PP
-After adding a repository, run \fBapt update\fR to refresh the package cache.
+After adding a repository, run \fBapt update\fR to refresh the host package
+cache.
 .SH SEE ALSO
 .BR apt (8),
-.BR apt-key (8),
+.BR apt-get (8),
+.BR apt-cache (8),
+.BR dpkg (1),
+.BR gpg (1),
 .BR sources.list (5),
 .BR ddgr (1),
 .BR etckeeper (8)
 .PP
-For development information, see docs/CLAUDE.md in the source repository.
+For testing and development details, see TESTING.md and docs/CLAUDE.md in the
+source repository.
 .SH AUTHOR
 Amitai Schleier and his LLM friends
 .SH BUGS
