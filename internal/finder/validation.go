@@ -5,8 +5,6 @@ import (
 	"net/url"
 	"os"
 	"path"
-	"path/filepath"
-	"regexp"
 	"slices"
 	"strings"
 )
@@ -491,37 +489,4 @@ func isPPASource(debURL string) bool {
 	}
 	host := strings.ToLower(u.Hostname())
 	return host == "ppa.launchpad.net" || host == "ppa.launchpadcontent.net"
-}
-
-// GenerateKeyPath creates the filesystem path for a key
-func GenerateKeyPath(gpgURL, repoName string) (path, format string) {
-	// Sanitize repo name for filesystem
-	safe := regexp.MustCompile(`[^a-z0-9-]`)
-	name := safe.ReplaceAllString(strings.ToLower(repoName), "-")
-	name = regexp.MustCompile(`-+`).ReplaceAllString(name, "-")
-	name = strings.Trim(name, "-")
-
-	// Determine extension from URL
-	ext := ".gpg"
-	if strings.HasSuffix(gpgURL, ".asc") {
-		ext = ".asc"
-		format = "armored"
-	} else {
-		format = "binary"
-	}
-
-	path = filepath.Join("/etc/apt/keyrings", name+ext)
-	return path, format
-}
-
-// CheckConflicts checks if key or sources file already exist
-func CheckConflicts(keyPath, sourcesFilename string) (keyExists, sourceExists bool) {
-	_, err := os.Stat(keyPath)
-	keyExists = err == nil
-
-	sourcesPath := filepath.Join("/etc/apt/sources.list.d", sourcesFilename)
-	_, err = os.Stat(sourcesPath)
-	sourceExists = err == nil
-
-	return keyExists, sourceExists
 }
