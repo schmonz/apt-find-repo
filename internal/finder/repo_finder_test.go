@@ -255,9 +255,10 @@ func TestExtractRepoPages(t *testing.T) {
 			wantPPAs: []string{"ppa:ubuntuhandbook1/ffmpeg8"},
 		},
 		{
-			name:     "vscode-official",
-			htmlFile: "../../testdata/webpages/vscode-official.html",
-			wantKeys: []string{"https://packages.microsoft.com/keys/microsoft.asc"},
+			name:        "vscode-official",
+			htmlFile:    "../../testdata/webpages/vscode-official.html",
+			wantKeys:    []string{"https://packages.microsoft.com/keys/microsoft.asc"},
+			wantSources: []string{"https://packages.microsoft.com/repos/code|stable|main"},
 		},
 		{
 			name:     "empty-and-stub-pages",

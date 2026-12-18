@@ -426,7 +426,10 @@ func classifyCandidate(c Candidate, sys SystemInfo, allowedPrerelease map[string
 	if ppa {
 		return 0, "", false, "incompatible PPA suite"
 	}
-	if dist == osName || dist == "stable" || dist == "any" {
+	if isNativeSuffixedSuite(dist, codename) {
+		return rankNative, "", true, ""
+	}
+	if dist == osName || dist == "stable" || dist == "any" || dist == "any-version" || isVendorHostSuite(dist, c.Source.URI) {
 		if hasIncompatiblePathCodename(c.Source.URI, allowed) {
 			return 0, "", false, "incompatible release suite"
 		}
@@ -439,6 +442,74 @@ func classifyCandidate(c Candidate, sys SystemInfo, allowedPrerelease map[string
 		return rankGeneric, "", true, ""
 	}
 	return 0, "", false, "incompatible release suite"
+}
+
+func isNativeSuffixedSuite(dist, native string) bool {
+	if native == "" || !strings.HasPrefix(dist, native+"-") {
+		return false
+	}
+	suffix := dist[len(native)+1:]
+	if suffix == "" {
+		return false
+	}
+	hasPrerelease := false
+	prereleaseTokensFromSegment(suffix, func(string) {
+		hasPrerelease = true
+	})
+	return !hasPrerelease
+}
+
+var genericHostLabels = map[string]bool{
+	"apt":       true,
+	"archive":   true,
+	"cdn":       true,
+	"deb":       true,
+	"dl":        true,
+	"download":  true,
+	"downloads": true,
+	"linux":     true,
+	"mirror":    true,
+	"mirrors":   true,
+	"packages":  true,
+	"pkg":       true,
+	"pkgs":      true,
+	"ppa":       true,
+	"repo":      true,
+	"repos":     true,
+	"s3":        true,
+	"security":  true,
+	"static":    true,
+	"updates":   true,
+	"www":       true,
+}
+
+func isVendorHostSuite(dist, rawURI string) bool {
+	if dist == "" || strings.Contains(dist, "/") || isKnownReleaseCodename(dist) || genericHostLabels[dist] {
+		return false
+	}
+	hasPrerelease := false
+	prereleaseTokensFromSegment(dist, func(string) {
+		hasPrerelease = true
+	})
+	if hasPrerelease {
+		return false
+	}
+	u, err := url.Parse(rawURI)
+	if err != nil {
+		return false
+	}
+	host := strings.ToLower(strings.TrimSuffix(u.Hostname(), "."))
+	labels := strings.Split(host, ".")
+	if len(labels) < 2 {
+		return false
+	}
+	// Exclude the final TLD label.
+	for _, label := range labels[:len(labels)-1] {
+		if label == dist {
+			return true
+		}
+	}
+	return false
 }
 
 // rankCandidates filters out incompatible or disallowed prerelease candidates and

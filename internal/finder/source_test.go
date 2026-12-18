@@ -26,6 +26,23 @@ func TestSourceRoundTrip(t *testing.T) {
 		}
 	})
 
+	t.Run("deb822-comma-separated-architectures", func(t *testing.T) {
+		input := "Types: deb\nURIs: https://packages.microsoft.com/repos/code\nSuites: stable\nComponents: main\nArchitectures: amd64,arm64,armhf\n"
+		got, err := parseSources(input, sys)
+		if err != nil || len(got) != 1 || !slices.Equal(got[0].Architectures, []string{"amd64", "arm64", "armhf"}) {
+			t.Fatalf("got=%#v err=%v", got, err)
+		}
+		for _, bad := range []string{
+			"Types: deb\nURIs: https://repo.test\nSuites: noble\nComponents: main\nArchitectures: amd64,,arm64\n",
+			"Types: deb\nURIs: https://repo.test\nSuites: noble\nComponents: main\nArchitectures: ,amd64\n",
+			"Types: deb\nURIs: https://repo.test\nSuites: noble\nComponents: main\nArchitectures: amd64,\n",
+		} {
+			if gotBad, err := parseSources(bad, sys); err == nil {
+				t.Fatalf("expected error for %q, got %#v", bad, gotBad)
+			}
+		}
+	})
+
 	t.Run("equivalent-one-line-and-deb822", func(t *testing.T) {
 		oneLine := strings.Join([]string{
 			"# leading comment",

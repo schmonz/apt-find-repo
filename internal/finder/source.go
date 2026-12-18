@@ -455,8 +455,11 @@ func buildDeb822Sources(fields map[string]string, targetArch string) ([]Source, 
 	}
 
 	var archs []string
-	if archRaw := strings.Fields(fields["architectures"]); len(archRaw) > 0 {
-		var err error
+	if strings.TrimSpace(fields["architectures"]) != "" {
+		archRaw, err := splitDeb822Architectures(fields["architectures"])
+		if err != nil {
+			return nil, err
+		}
 		archs, err = normalizeArchitectures(archRaw)
 		if err != nil {
 			return nil, err
@@ -565,6 +568,19 @@ func validateSourceToken(tok, kind string) error {
 		}
 	}
 	return nil
+}
+
+func splitDeb822Architectures(raw string) ([]string, error) {
+	var out []string
+	for _, field := range strings.Fields(raw) {
+		for _, tok := range strings.Split(field, ",") {
+			if tok == "" {
+				return nil, fmt.Errorf("empty architecture token in %q", raw)
+			}
+			out = append(out, tok)
+		}
+	}
+	return out, nil
 }
 
 func normalizeArchitectures(raw []string) ([]string, error) {

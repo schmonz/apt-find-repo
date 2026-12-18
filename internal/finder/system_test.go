@@ -624,6 +624,81 @@ func TestClassifyCandidate(t *testing.T) {
 			wantOK: false,
 		},
 		{
+			name: "any-version-generic-allowed",
+			cand: Candidate{
+				KeyURL: "https://dl.cloudsmith.io/public/caddy/stable/gpg.key",
+				Source: Source{URI: "https://dl.cloudsmith.io/public/caddy/stable/deb/debian", Suite: "any-version", Components: []string{"main"}},
+			},
+			wantOK:   true,
+			wantTier: rankGeneric,
+		},
+		{
+			name: "native-codename-pgdg-allowed",
+			cand: Candidate{
+				KeyURL: "https://www.postgresql.org/media/keys/ACCC4CF8.asc",
+				Source: Source{URI: "https://apt.postgresql.org/pub/repos/apt", Suite: "jammy-pgdg", Components: []string{"main"}},
+			},
+			wantOK:   true,
+			wantTier: rankNative,
+		},
+		{
+			name: "foreign-codename-pgdg-rejected",
+			cand: Candidate{
+				KeyURL: "https://www.postgresql.org/media/keys/ACCC4CF8.asc",
+				Source: Source{URI: "https://apt.postgresql.org/pub/repos/apt", Suite: "focal-pgdg", Components: []string{"main"}},
+			},
+			wantOK: false,
+		},
+		{
+			name: "native-codename-prerelease-suffix-rejected",
+			cand: Candidate{
+				KeyURL: "https://example.com/key.gpg",
+				Source: Source{URI: "https://example.com/apt", Suite: "jammy-beta", Components: []string{"main"}},
+			},
+			wantOK: false,
+		},
+		{
+			name: "native-codename-testing-suffix-rejected",
+			cand: Candidate{
+				KeyURL: "https://example.com/key.gpg",
+				Source: Source{URI: "https://example.com/apt", Suite: "jammy-testing", Components: []string{"main"}},
+			},
+			wantOK: false,
+		},
+		{
+			name: "vendor-host-label-suite-syncthing-allowed",
+			cand: Candidate{
+				KeyURL: "https://syncthing.net/release-key.gpg",
+				Source: Source{URI: "https://apt.syncthing.net/", Suite: "syncthing", Components: []string{"stable-v2"}},
+			},
+			wantOK:   true,
+			wantTier: rankGeneric,
+		},
+		{
+			name: "foreign-codename-xenial-rejected",
+			cand: Candidate{
+				KeyURL: "https://updates.signal.org/desktop/apt/keys.asc",
+				Source: Source{URI: "https://updates.signal.org/static/desktop/apt", Suite: "xenial", Components: []string{"main"}},
+			},
+			wantOK: false,
+		},
+		{
+			name: "unrelated-non-host-suite-rejected",
+			cand: Candidate{
+				KeyURL: "https://example.com/key.gpg",
+				Source: Source{URI: "https://example.com/repo", Suite: "unrelated", Components: []string{"main"}},
+			},
+			wantOK: false,
+		},
+		{
+			name: "generic-host-label-apt-suite-rejected",
+			cand: Candidate{
+				KeyURL: "https://apt.example.com/key.gpg",
+				Source: Source{URI: "https://apt.example.com/repo", Suite: "apt", Components: []string{"main"}},
+			},
+			wantOK: false,
+		},
+		{
 			name: "prerelease-rejected-by-default",
 			cand: Candidate{
 				KeyURL: "https://apt.grafana.com/gpg.key",
