@@ -1,11 +1,10 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"flag"
 	"fmt"
-	"io"
-	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -77,32 +76,20 @@ func main() {
 
 	var result *candidateResult
 	userProvidedURL := len(args) == 2
+	fetch := finder.NewFetch(nil)
 
 	for i, candidateURL := range candidateURLs {
 		if verbose {
 			fmt.Fprintf(os.Stderr, "Trying [%d/%d]: %s\n", i+1, len(candidateURLs), candidateURL)
 		}
 
-		resp, err := http.Get(candidateURL)
+		body, err := fetch(context.Background(), candidateURL)
 		if err != nil {
 			if verbose {
 				fmt.Fprintf(os.Stderr, "  Failed to fetch: %v\n", err)
 			}
 			if userProvidedURL {
 				fmt.Fprintf(os.Stderr, "Error: failed to fetch URL: %v\n", err)
-				os.Exit(1)
-			}
-			continue
-		}
-
-		body, err := io.ReadAll(resp.Body)
-		resp.Body.Close()
-		if err != nil {
-			if verbose {
-				fmt.Fprintf(os.Stderr, "  Failed to read: %v\n", err)
-			}
-			if userProvidedURL {
-				fmt.Fprintf(os.Stderr, "Error: failed to read response: %v\n", err)
 				os.Exit(1)
 			}
 			continue
@@ -117,15 +104,7 @@ func main() {
 					if verbose {
 						fmt.Fprintf(os.Stderr, "  Following .list file: %s\n", listURL)
 					}
-					listResp, err := http.Get(listURL)
-					if err != nil {
-						return nil, err
-					}
-					defer listResp.Body.Close()
-					if listResp.StatusCode != http.StatusOK {
-						return nil, fmt.Errorf("HTTP %d for %s", listResp.StatusCode, listURL)
-					}
-					return io.ReadAll(listResp.Body)
+					return fetch(context.Background(), listURL)
 				})
 			}
 		}
@@ -146,18 +125,12 @@ func main() {
 					fmt.Fprintf(os.Stderr, "  Fetching script: %s\n", scriptURL)
 				}
 
-				scriptResp, err := http.Get(scriptURL)
+				scriptBody, err := fetch(context.Background(), scriptURL)
 				if err != nil {
 					continue
 				}
 
-				scriptBody, err := io.ReadAll(scriptResp.Body)
-				scriptResp.Body.Close()
-				if err != nil {
-					continue
-				}
-
-				scriptGPGs, scriptDebs := parseInstallScript(string(scriptBody))
+				scriptGPGs, scriptDebs := parseInstallScript(string(scriptBody), fetch)
 				gpgURLs = append(gpgURLs, scriptGPGs...)
 				debLines = append(debLines, scriptDebs...)
 				if len(gpgURLs) > 0 && len(debLines) > 0 {
@@ -188,7 +161,7 @@ func main() {
 								fmt.Fprintf(os.Stderr, "  Fetching PPA info: %s\n", ppa)
 							}
 
-							results, err := finder.FetchPPAInfoWithFallback(ppa, sysInfo)
+							results, err := fetchPPAResults(context.Background(), fetch, ppa, sysInfo)
 							if err != nil {
 								if verbose {
 									fmt.Fprintf(os.Stderr, "  Failed to fetch PPA info: %v\n", err)
@@ -342,7 +315,7 @@ func main() {
 	if verbose {
 		fmt.Fprintf(os.Stderr, "Fetching key from %s\n", result.gpgURL)
 	}
-	keyData, err := finder.FetchKey(result.gpgURL)
+	keyData, err := fetch(context.Background(), result.gpgURL)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "Error fetching key: %v\n", err)
 		os.Exit(1)
@@ -421,165 +394,82 @@ func validatePackageGlob(glob string, packages []string) (bool, []string) {
 	return len(matched) > 0, matched
 }
 
-// searchForRepo searches for repository URLs using ddgr
+// searchForRepo searches for repository URLs using ddgr via finder.Search.
 func searchForRepo(packageName string) []string {
-	// Strip glob wildcards for web search (they're for package matching, not search)
-	searchTerm := strings.ReplaceAll(packageName, "*", "")
-	searchTerm = strings.ReplaceAll(searchTerm, "?", "")
-	searchTerm = strings.TrimSpace(searchTerm)
-
-	query := fmt.Sprintf("%s debian ubuntu apt repository install", searchTerm)
-
-	if verbose {
-		fmt.Fprintf(os.Stderr, "Searching: %s\n", query)
-	}
-
-	// Search with ddgr (request more results since we filter heavily)
-	cmd := exec.Command("ddgr", "--json", "--num", "25", "--np", query)
-	output, err := cmd.Output()
+	urls, err := finder.Search(context.Background(), packageName)
 	if err != nil {
 		if verbose {
 			fmt.Fprintf(os.Stderr, "Search failed: %v\n", err)
 		}
 		return nil
 	}
-
-	// Parse JSON results
-	var results []struct {
-		URL string `json:"url"`
-	}
-
-	if err := json.Unmarshal(output, &results); err != nil {
-		if verbose {
-			fmt.Fprintf(os.Stderr, "Failed to parse search results: %v\n", err)
-		}
-		return nil
-	}
-
-	// Extract and filter URLs
-	var urls []string
-	seen := make(map[string]bool)
-
-	// Blacklist of low-quality tutorial sites and non-useful domains
-	blacklist := []string{
-		// Social media and general knowledge sites
-		"wikipedia.org",
-		"youtube.com",
-		"facebook.com",
-		"twitter.com",
-		"reddit.com",
-		// Generic tutorial sites (high SEO, low signal)
-		"tecadmin.net",
-		"tecmint.com",
-		"linuxize.com",
-		"linuxvox.com",
-		"computingforgeeks.com",
-		"linuxhint.com",
-		"itsfoss.com",
-		"itsfoss.gitlab.io",
-		"howtogeek.com",
-		"digitalocean.com/community/tutorials",
-		"deepwiki.com",
-		"learnubuntumate.weebly.com",
-		"ubuntuhandbook.org",
-		"www.nom.one",
-		"howtouselinux.com",
-		"linuxbash.sh",
-		"geekersdigest.com",
-		"linuxcapable.com",
-		"ubuntushell.com",
-		"thelinuxvault.net",
-		"kifarunix.com",
-		"datacamp.com",
-		"dev.to",
-		"phoenixnap.com",
-		"tech2geek.net",
-		"m.ac",
-		"thelinuxcode.com",
-		"devengoratela.com",
-		"atulhost.com",
-		"zakops.com",
-		"linuxconfig.org",
-		"vitux.com",
-		"geeksforgeeks.org",
-		"linuxiac.com",
-		"omgubuntu.co.uk",
-		"baeldung.com",
-		"sqlshack.com",
-		"slingacademy.com",
-		"fossguides.com",
-		"w3resource.com",
-		"makeuseof.com",
-		"helpdeskgeek.com",
-		"hostman.com",
-		"airbyte.com",
-		"dotlinux.net",
-		"sysadminsage.com",
-		"osnote.com",
-		"centlinux.com",
-		"pimylifeup.com",
-		"geekrewind.com",
-		"linuxtldr.com",
-		"infotechys.com",
-		"cyberpanel.net",
-		"linux.how2shout.com",
-		"lynxbee.com",
-		"ubuntubuzz.com",
-		"lindevs.com",
-		"kanger.dev",
-		"fostips.com",
-		"tuxtrix.com",
-		"vuink.com",
-		"acciyo.com",
-		"itsubuntu.com",
-		"linuxfordevices.com",
-		"linuxadictos.com",
-		"clrn.org",
-		"linux.digibeatrix.com",
-		"configserverfirewall.com",
-		"simplified.guide",
-		"debian.griffo.io",
-		"sysadminxpert.com",
-		"mundobytes.com",
-		"app.studyraid.com",
-		"en.libre-office.fr",
-		"imaginelinux.com",
-		// Generic documentation (not package-specific)
-		"documentation.ubuntu.com",
-		"ubuntu.com/tutorials",
-		"debian.org/doc",
-		"wiki.debian.org",
-		// VPS/hosting provider blogs (generic tutorials)
-		"jumpcloud.com/blog",
-		"operavps.com",
-		"hostinger.com",
-		"help.time4vps.com",
-		"youstable.com",
-		"scohostings.com",
-		"hostperl.com",
-		"psb.hosting",
-		"ipv6.rs",
-		// Other (non-APT package sources, file types, etc.)
-		"snapcraft.io",
-		".pdf",
-	}
-
-	for _, result := range results {
-		url := result.URL
-		blacklisted := false
-		for _, domain := range blacklist {
-			if strings.Contains(url, domain) {
-				blacklisted = true
-				break
-			}
-		}
-		if !blacklisted && !seen[url] {
-			urls = append(urls, url)
-			seen[url] = true
-		}
-	}
-
 	return urls
+}
+
+type legacyPPAResult struct {
+	GPGURL  string
+	DebLine string
+}
+
+var legacyPPATokenRe = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._-]*$`)
+
+// fetchPPAResults is a temporary CLI adapter until Task 7 switches main to Finder.Find.
+func fetchPPAResults(ctx context.Context, fetch finder.Fetch, ppa string, sysInfo *finder.SystemInfo) ([]legacyPPAResult, error) {
+	if !strings.HasPrefix(ppa, "ppa:") {
+		return nil, fmt.Errorf("invalid PPA format: %s", ppa)
+	}
+	owner, name, ok := strings.Cut(strings.TrimPrefix(ppa, "ppa:"), "/")
+	if !ok || strings.Contains(name, "/") ||
+		!legacyPPATokenRe.MatchString(owner) || !legacyPPATokenRe.MatchString(name) ||
+		strings.Contains(owner, "..") || strings.Contains(name, "..") {
+		return nil, fmt.Errorf("invalid PPA format: %s", ppa)
+	}
+
+	ubuntuCodename, err := sysInfo.GetUbuntuCodename()
+	if err != nil {
+		return nil, err
+	}
+
+	apiURL := fmt.Sprintf("https://api.launchpad.net/1.0/~%s/+archive/ubuntu/%s", owner, name)
+	body, err := fetch(ctx, apiURL)
+	if err != nil {
+		return nil, err
+	}
+
+	var archive struct {
+		SigningKeyFingerprint string `json:"signing_key_fingerprint"`
+	}
+	if err := json.Unmarshal(body, &archive); err != nil {
+		return nil, err
+	}
+
+	fp := strings.ToUpper(strings.TrimSpace(archive.SigningKeyFingerprint))
+	if len(fp) != 40 {
+		return nil, fmt.Errorf("missing valid 40-hex signing_key_fingerprint")
+	}
+	for i := 0; i < len(fp); i++ {
+		c := fp[i]
+		if !((c >= '0' && c <= '9') || (c >= 'A' && c <= 'F')) {
+			return nil, fmt.Errorf("missing valid 40-hex signing_key_fingerprint")
+		}
+	}
+
+	gpgURL := fmt.Sprintf("https://keyserver.ubuntu.com/pks/lookup?op=get&search=0x%s", fp)
+	results := []legacyPPAResult{
+		{
+			GPGURL:  gpgURL,
+			DebLine: fmt.Sprintf("deb [arch=%s] https://ppa.launchpadcontent.net/%s/%s/ubuntu %s main", sysInfo.Architecture, owner, name, ubuntuCodename),
+		},
+	}
+	if strings.EqualFold(sysInfo.OSName, "ubuntu") {
+		if lts := finder.GetNearestPastLTS(sysInfo.Codename); lts != "" && lts != ubuntuCodename {
+			results = append(results, legacyPPAResult{
+				GPGURL:  gpgURL,
+				DebLine: fmt.Sprintf("deb [arch=%s] https://ppa.launchpadcontent.net/%s/%s/ubuntu %s main", sysInfo.Architecture, owner, name, lts),
+			})
+		}
+	}
+	return results, nil
 }
 
 // findInstallScripts extracts URLs to shell scripts from HTML
@@ -629,7 +519,7 @@ func findInstallScripts(html string) []string {
 }
 
 // parseInstallScript extracts GPG keys and deb sources from shell scripts
-func parseInstallScript(script string) ([]string, []string) {
+func parseInstallScript(script string, fetch finder.Fetch) ([]string, []string) {
 	var gpgURLs []string
 	var debLines []string
 
@@ -707,12 +597,7 @@ func parseInstallScript(script string) ([]string, []string) {
 			seenListURLs[resolved] = true
 
 			// Fetch the .list file and extract deb lines
-			resp, err := http.Get(resolved)
-			if err != nil {
-				continue
-			}
-			listBody, err := io.ReadAll(resp.Body)
-			resp.Body.Close()
+			listBody, err := fetch(context.Background(), resolved)
 			if err != nil {
 				continue
 			}

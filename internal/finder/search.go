@@ -1,0 +1,263 @@
+package finder
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/url"
+	"os/exec"
+	"slices"
+	"strings"
+	"time"
+)
+
+const (
+	searchTimeout    = 15 * time.Second
+	maxSearchResults = 10
+	ddgrResultCount  = "25"
+)
+
+type excludedRule struct {
+	host       string
+	pathPrefix string
+}
+
+var excludedSearchRules = []excludedRule{
+	// Social media and general knowledge sites
+	{host: "wikipedia.org"},
+	{host: "youtube.com"},
+	{host: "facebook.com"},
+	{host: "twitter.com"},
+	{host: "reddit.com"},
+	// Generic tutorial sites (high SEO, low signal)
+	{host: "tecadmin.net"},
+	{host: "tecmint.com"},
+	{host: "linuxize.com"},
+	{host: "linuxvox.com"},
+	{host: "computingforgeeks.com"},
+	{host: "linuxhint.com"},
+	{host: "itsfoss.com"},
+	{host: "itsfoss.gitlab.io"},
+	{host: "howtogeek.com"},
+	{host: "digitalocean.com", pathPrefix: "/community/tutorials"},
+	{host: "deepwiki.com"},
+	{host: "learnubuntumate.weebly.com"},
+	{host: "ubuntuhandbook.org"},
+	{host: "www.nom.one"},
+	{host: "howtouselinux.com"},
+	{host: "linuxbash.sh"},
+	{host: "geekersdigest.com"},
+	{host: "linuxcapable.com"},
+	{host: "ubuntushell.com"},
+	{host: "thelinuxvault.net"},
+	{host: "kifarunix.com"},
+	{host: "datacamp.com"},
+	{host: "dev.to"},
+	{host: "phoenixnap.com"},
+	{host: "tech2geek.net"},
+	{host: "m.ac"},
+	{host: "thelinuxcode.com"},
+	{host: "devengoratela.com"},
+	{host: "atulhost.com"},
+	{host: "zakops.com"},
+	{host: "linuxconfig.org"},
+	{host: "vitux.com"},
+	{host: "geeksforgeeks.org"},
+	{host: "linuxiac.com"},
+	{host: "omgubuntu.co.uk"},
+	{host: "baeldung.com"},
+	{host: "sqlshack.com"},
+	{host: "slingacademy.com"},
+	{host: "fossguides.com"},
+	{host: "w3resource.com"},
+	{host: "makeuseof.com"},
+	{host: "helpdeskgeek.com"},
+	{host: "hostman.com"},
+	{host: "airbyte.com"},
+	{host: "dotlinux.net"},
+	{host: "sysadminsage.com"},
+	{host: "osnote.com"},
+	{host: "centlinux.com"},
+	{host: "pimylifeup.com"},
+	{host: "geekrewind.com"},
+	{host: "linuxtldr.com"},
+	{host: "infotechys.com"},
+	{host: "cyberpanel.net"},
+	{host: "linux.how2shout.com"},
+	{host: "lynxbee.com"},
+	{host: "ubuntubuzz.com"},
+	{host: "lindevs.com"},
+	{host: "kanger.dev"},
+	{host: "fostips.com"},
+	{host: "tuxtrix.com"},
+	{host: "vuink.com"},
+	{host: "acciyo.com"},
+	{host: "itsubuntu.com"},
+	{host: "linuxfordevices.com"},
+	{host: "linuxadictos.com"},
+	{host: "clrn.org"},
+	{host: "linux.digibeatrix.com"},
+	{host: "configserverfirewall.com"},
+	{host: "simplified.guide"},
+	{host: "debian.griffo.io"},
+	{host: "sysadminxpert.com"},
+	{host: "mundobytes.com"},
+	{host: "app.studyraid.com"},
+	{host: "en.libre-office.fr"},
+	{host: "imaginelinux.com"},
+	// Generic documentation (not package-specific)
+	{host: "documentation.ubuntu.com"},
+	{host: "ubuntu.com", pathPrefix: "/tutorials"},
+	{host: "debian.org", pathPrefix: "/doc"},
+	{host: "wiki.debian.org"},
+	// VPS/hosting provider blogs (generic tutorials)
+	{host: "jumpcloud.com", pathPrefix: "/blog"},
+	{host: "operavps.com"},
+	{host: "hostinger.com"},
+	{host: "help.time4vps.com"},
+	{host: "youstable.com"},
+	{host: "scohostings.com"},
+	{host: "hostperl.com"},
+	{host: "psb.hosting"},
+	{host: "ipv6.rs"},
+	// Other (non-APT package sources)
+	{host: "snapcraft.io"},
+}
+
+// Search invokes ddgr with a 15-second context cap to discover up to ten ranked
+// candidate pages for pattern. It distinguishes empty terms, missing ddgr,
+// failed search execution, invalid JSON, and no remaining candidates.
+func Search(ctx context.Context, pattern string) ([]string, error) {
+	term := normalizeSearchTerm(pattern)
+	if term == "" {
+		return nil, fmt.Errorf("empty search term")
+	}
+
+	if _, err := exec.LookPath("ddgr"); err != nil {
+		return nil, fmt.Errorf("ddgr not found: %w", err)
+	}
+
+	searchCtx, cancel := context.WithTimeout(ctx, searchTimeout)
+	defer cancel()
+
+	query := fmt.Sprintf("%s debian ubuntu apt repository install", term)
+	cmd := exec.CommandContext(searchCtx, "ddgr", "--json", "--num", ddgrResultCount, "--np", "--", query)
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+
+	output, err := cmd.Output()
+	if err != nil {
+		if errors.Is(err, exec.ErrNotFound) {
+			return nil, fmt.Errorf("ddgr not found: %w", err)
+		}
+		if searchCtx.Err() != nil {
+			return nil, fmt.Errorf("ddgr search failed: %w", searchCtx.Err())
+		}
+		msg := strings.TrimSpace(stderr.String())
+		if msg != "" {
+			return nil, fmt.Errorf("ddgr search failed: %w: %s", err, msg)
+		}
+		return nil, fmt.Errorf("ddgr search failed: %w", err)
+	}
+
+	urls, err := rankURLs(term, output)
+	if err != nil {
+		return nil, err
+	}
+	if len(urls) == 0 {
+		return nil, fmt.Errorf("no candidate URLs found for %q", term)
+	}
+	return urls, nil
+}
+
+func normalizeSearchTerm(pattern string) string {
+	term := strings.ReplaceAll(pattern, "*", "")
+	term = strings.ReplaceAll(term, "?", "")
+	return strings.TrimSpace(term)
+}
+
+// rankURLs parses ddgr JSON results, drops malformed and excluded URLs using
+// hostname and path boundaries, deduplicates fragments, prefers URLs with a
+// hostname label equal to term while preserving input order for ties, and
+// returns at most ten URLs.
+func rankURLs(term string, data []byte) ([]string, error) {
+	trimmed := bytes.TrimSpace(data)
+	if len(trimmed) == 0 || trimmed[0] != '[' {
+		return nil, fmt.Errorf("invalid search JSON: expected array")
+	}
+
+	var results []struct {
+		URL string `json:"url"`
+	}
+	if err := json.Unmarshal(trimmed, &results); err != nil {
+		return nil, fmt.Errorf("invalid search JSON: %w", err)
+	}
+
+	cleanTerm := strings.ToLower(normalizeSearchTerm(term))
+	seen := make(map[string]bool)
+	var preferred []string
+	var others []string
+
+	for _, res := range results {
+		raw := strings.TrimSpace(res.URL)
+		u, err := parseFetchURL(raw)
+		if err != nil {
+			continue
+		}
+		if isExcludedSearchURL(u) {
+			continue
+		}
+
+		u.Fragment = ""
+		u.RawFragment = ""
+		dedupKey := strings.ToLower(u.Scheme) + "://" + strings.ToLower(u.Host) + u.RequestURI()
+		if seen[dedupKey] {
+			continue
+		}
+		seen[dedupKey] = true
+
+		cleaned := u.String()
+		if cleanTerm != "" && hasHostnameLabel(u.Hostname(), cleanTerm) {
+			preferred = append(preferred, cleaned)
+		} else {
+			others = append(others, cleaned)
+		}
+	}
+
+	ranked := append(preferred, others...)
+	if len(ranked) > maxSearchResults {
+		ranked = ranked[:maxSearchResults]
+	}
+	return ranked, nil
+}
+
+func isExcludedSearchURL(u *url.URL) bool {
+	lowerPath := strings.ToLower(u.Path)
+	if strings.HasSuffix(lowerPath, ".pdf") {
+		return true
+	}
+
+	host := strings.TrimSuffix(strings.ToLower(u.Hostname()), ".")
+	for _, rule := range excludedSearchRules {
+		if host != rule.host && !strings.HasSuffix(host, "."+rule.host) {
+			continue
+		}
+		if rule.pathPrefix == "" {
+			return true
+		}
+		if lowerPath == rule.pathPrefix || strings.HasPrefix(lowerPath, rule.pathPrefix+"/") {
+			return true
+		}
+	}
+	return false
+}
+
+func hasHostnameLabel(hostname, label string) bool {
+	host := strings.TrimSuffix(strings.ToLower(hostname), ".")
+	if host == "" {
+		return false
+	}
+	return slices.Contains(strings.Split(host, "."), label)
+}
