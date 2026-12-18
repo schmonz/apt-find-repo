@@ -1,0 +1,8 @@
+Package: demo-arm
+Version: 1.0.0
+Architecture: arm64
+Maintainer: Test Fixture <fixture@example.invalid>
+Filename: pool/extras/d/demo-arm/demo-arm_1.0.0_arm64.deb
+Size: 123
+SHA256: e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855
+Description: arm64-only demo package in extras

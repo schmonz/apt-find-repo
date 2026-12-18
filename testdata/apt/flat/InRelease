@@ -1,0 +1,16 @@
+-----BEGIN PGP SIGNED MESSAGE-----
+Hash: SHA256
+
+Origin: APT Find Repo Flat Fixture
+Label: APT Find Repo Flat Fixture
+Date: Fri, 18 Dec 2026 18:00:00 UTC
+Description: Disposable local flat repository fixture
+SHA256:
+ d98de46edfcb81d0bf6ac501b5d5a6a7bca5e51c3e850b9cd7d6758f8db196ae              804 Packages
+-----BEGIN PGP SIGNATURE-----
+
+iHUEARYIAB0WIQRCTnM5SxCJfEUZUGZ2agaOjyRWFQUCayV8HgAKCRB2agaOjyRW
+FQgrAQCJTIjML6XDjjhddJfRoVDCOWcj7liY4QvLdPEWhcx6vQEA5gH3E2CViZKb
+MGtXYxqZTxNyf1WYOZig1BTu+gH5dQM=
+=d8vW
+-----END PGP SIGNATURE-----

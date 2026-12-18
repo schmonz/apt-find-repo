@@ -100,37 +100,60 @@ func fetchAndParsePackages(url string) ([]string, error) {
 		reader = gz
 	}
 
-	data, err := io.ReadAll(reader)
-	if err != nil {
-		return nil, err
+	return parsePackages(reader, "")
+}
+
+const maxPackagesLineBytes = 4 * 1024 * 1024
+
+// parsePackages streams Debian Packages or apt-cache dumpavail records from r.
+// When arch is non-empty, only records with Architecture equal to arch or "all" are returned.
+func parsePackages(r io.Reader, arch string) ([]string, error) {
+	var packages []string
+	seen := make(map[string]bool)
+
+	scanner := bufio.NewScanner(r)
+	scanner.Buffer(make([]byte, 0, 64*1024), maxPackagesLineBytes)
+
+	var pkgName, stanzaArch string
+	flush := func() {
+		if pkgName != "" && (arch == "" || stanzaArch == arch || stanzaArch == "all") {
+			if !seen[pkgName] {
+				seen[pkgName] = true
+				packages = append(packages, pkgName)
+			}
+		}
+		pkgName = ""
+		stanzaArch = ""
 	}
 
-	return parsePackagesFile(data), nil
+	for scanner.Scan() {
+		line := scanner.Text()
+		if strings.TrimSpace(line) == "" {
+			flush()
+			continue
+		}
+		if strings.HasPrefix(line, "Package:") {
+			parts := strings.SplitN(line, ":", 2)
+			if len(parts) == 2 {
+				pkgName = strings.TrimSpace(parts[1])
+			}
+		} else if strings.HasPrefix(line, "Architecture:") {
+			parts := strings.SplitN(line, ":", 2)
+			if len(parts) == 2 {
+				stanzaArch = strings.TrimSpace(parts[1])
+			}
+		}
+	}
+	if err := scanner.Err(); err != nil {
+		return nil, err
+	}
+	flush()
+
+	return packages, nil
 }
 
 // parsePackagesFile extracts package names from Debian Packages file format
 func parsePackagesFile(data []byte) []string {
-	var packages []string
-	seen := make(map[string]bool)
-
-	scanner := bufio.NewScanner(bytes.NewReader(data))
-
-	for scanner.Scan() {
-		line := scanner.Text()
-
-		// Package stanzas are separated by blank lines
-		// We only care about "Package:" fields
-		if strings.HasPrefix(line, "Package:") {
-			parts := strings.SplitN(line, ":", 2)
-			if len(parts) == 2 {
-				pkgName := strings.TrimSpace(parts[1])
-				if !seen[pkgName] {
-					seen[pkgName] = true
-					packages = append(packages, pkgName)
-				}
-			}
-		}
-	}
-
+	packages, _ := parsePackages(bytes.NewReader(data), "")
 	return packages
 }

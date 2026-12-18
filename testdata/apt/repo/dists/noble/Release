@@ -1,0 +1,13 @@
+Origin: APT Find Repo Fixture
+Label: APT Find Repo Fixture
+Suite: noble
+Codename: noble
+Date: Fri, 18 Dec 2026 18:00:00 UTC
+Architectures: arm64 amd64
+Components: main extras
+Description: Disposable local repository fixture
+SHA256:
+ c6fbf2abcfb9e92a37e736815b484e3b66a77fac44b0cf9186d67071dca64599              290 main/binary-arm64/Packages
+ 1e7c6af2f8a75a3ed7dee07ed89074fb9f4c3bcec7dfd5b47d5b1b13775a1ee2              571 main/binary-amd64/Packages
+ 43d3c6feaf54e5a8a4626886071a40f0d2d09c91f8f4e23d85b124702755b9a9              292 extras/binary-arm64/Packages
+ e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855                0 extras/binary-amd64/Packages

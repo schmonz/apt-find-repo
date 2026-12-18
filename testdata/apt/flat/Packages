@@ -1,0 +1,26 @@
+Package: demo-all
+Version: 1.0.0
+Architecture: all
+Maintainer: Test Fixture <fixture@example.invalid>
+Filename: pool/demo-all_1.0.0_all.deb
+Size: 123
+SHA256: e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855
+Description: Architecture-independent demo package
+
+Package: demo-arm
+Version: 1.0.0
+Architecture: arm64
+Maintainer: Test Fixture <fixture@example.invalid>
+Filename: pool/demo-arm_1.0.0_arm64.deb
+Size: 123
+SHA256: e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855
+Description: arm64-only demo package
+
+Package: demo-amd
+Version: 1.0.0
+Architecture: amd64
+Maintainer: Test Fixture <fixture@example.invalid>
+Filename: pool/demo-amd_1.0.0_amd64.deb
+Size: 123
+SHA256: e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855
+Description: amd64-only demo package

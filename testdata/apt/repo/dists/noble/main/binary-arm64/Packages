@@ -1,0 +1,8 @@
+Package: demo-all
+Version: 1.0.0
+Architecture: all
+Maintainer: Test Fixture <fixture@example.invalid>
+Filename: pool/main/d/demo-all/demo-all_1.0.0_all.deb
+Size: 123
+SHA256: e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855
+Description: Architecture-independent demo package
