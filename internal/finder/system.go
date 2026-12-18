@@ -59,28 +59,52 @@ func detectOSRelease() (osName, codename string, err error) {
 	}
 	defer file.Close()
 
-	scanner := bufio.NewScanner(file)
+	return parseOSRelease(file)
+}
+
+// parseOSRelease collects os-release fields and selects the base OS and codename.
+// A nonempty UBUNTU_CODENAME takes precedence over VERSION_CODENAME regardless of order.
+func parseOSRelease(r io.Reader) (osName, codename string, err error) {
+	fields := make(map[string]string)
+	scanner := bufio.NewScanner(r)
 	for scanner.Scan() {
-		line := scanner.Text()
-		if strings.HasPrefix(line, "ID=") {
-			osName = strings.Trim(strings.TrimPrefix(line, "ID="), "\"")
-		} else if strings.HasPrefix(line, "VERSION_CODENAME=") {
-			codename = strings.Trim(strings.TrimPrefix(line, "VERSION_CODENAME="), "\"")
-		} else if strings.HasPrefix(line, "UBUNTU_CODENAME=") {
-			// Ubuntu uses UBUNTU_CODENAME, prefer it over VERSION_CODENAME
-			codename = strings.Trim(strings.TrimPrefix(line, "UBUNTU_CODENAME="), "\"")
+		line := strings.TrimSpace(scanner.Text())
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
 		}
+		key, val, ok := strings.Cut(line, "=")
+		if !ok {
+			continue
+		}
+		key = strings.TrimSpace(key)
+		val = strings.TrimSpace(val)
+		if len(val) >= 2 && ((val[0] == '"' && val[len(val)-1] == '"') || (val[0] == '\'' && val[len(val)-1] == '\'')) {
+			val = val[1 : len(val)-1]
+		}
+		fields[key] = val
 	}
 
 	if err := scanner.Err(); err != nil {
 		return "", "", err
 	}
 
-	if osName == "" || codename == "" {
+	id := strings.ToLower(strings.TrimSpace(fields["ID"]))
+	if id == "" {
+		return "", "", fmt.Errorf("could not detect OS name or codename")
+	}
+
+	ubuntuCodename := strings.ToLower(strings.TrimSpace(fields["UBUNTU_CODENAME"]))
+	versionCodename := strings.ToLower(strings.TrimSpace(fields["VERSION_CODENAME"]))
+
+	if ubuntuCodename != "" {
+		return "ubuntu", ubuntuCodename, nil
+	}
+	if versionCodename == "" {
 		return "", "", fmt.Errorf("could not detect OS name or codename")
 	}
 
 	// Normalize OS names
+	osName = id
 	switch osName {
 	case "ubuntu", "pop", "neon", "zorin", "tuxedo":
 		osName = "ubuntu"
@@ -88,51 +112,81 @@ func detectOSRelease() (osName, codename string, err error) {
 		osName = "debian"
 	}
 
-	return osName, codename, nil
+	return osName, versionCodename, nil
+}
+
+// debianToUbuntu maps supported Debian codenames to Ubuntu equivalents for PPA compatibility.
+var debianToUbuntu = map[string]string{
+	"trixie":   "noble",  // Debian 13 (testing) ≈ Ubuntu 24.04
+	"bookworm": "jammy",  // Debian 12 ≈ Ubuntu 22.04
+	"bullseye": "focal",  // Debian 11 ≈ Ubuntu 20.04
+	"buster":   "bionic", // Debian 10 ≈ Ubuntu 18.04
+	"stretch":  "xenial", // Debian 9 ≈ Ubuntu 16.04
 }
 
 // GetUbuntuCodename returns the Ubuntu codename for the system.
 // For Ubuntu-based systems, returns the actual codename.
-// For Debian systems, maps to the nearest equivalent Ubuntu version.
-// Returns empty string if Debian codename is unknown (requires manual update).
+// For supported Debian systems, maps to the known equivalent Ubuntu version.
+// Returns an error for unsupported OS or Debian codename mappings.
 func (s *SystemInfo) GetUbuntuCodename() (string, error) {
-	if s.OSName == "ubuntu" {
-		return s.Codename, nil
+	osName := strings.ToLower(s.OSName)
+	codename := strings.ToLower(s.Codename)
+
+	switch osName {
+	case "ubuntu":
+		if codename == "" {
+			return "", fmt.Errorf("empty Ubuntu codename")
+		}
+		return codename, nil
+	case "debian":
+		if ubuntuCodename, ok := debianToUbuntu[codename]; ok {
+			return ubuntuCodename, nil
+		}
+		return "", fmt.Errorf("unsupported Debian codename %q for Ubuntu PPA mapping", s.Codename)
+	default:
+		return "", fmt.Errorf("unsupported OS %q (%q) for Ubuntu PPA mapping", s.OSName, s.Codename)
+	}
+}
+
+// allowedSuites returns the permitted release suites for sys.
+// Ordinary sources allow only the native codename.
+// PPAs allow only known Ubuntu/Debian mappings and known non-LTS-to-LTS fallbacks.
+func allowedSuites(sys SystemInfo, ppa bool) []string {
+	osName := strings.ToLower(sys.OSName)
+	codename := strings.ToLower(sys.Codename)
+	if osName == "" || codename == "" {
+		return nil
+	}
+	if !ppa {
+		return []string{codename}
 	}
 
-	// Map Debian codename to Ubuntu equivalent for PPA compatibility
-	debianToUbuntu := map[string]string{
-		"trixie":   "noble",  // Debian 13 (testing) ≈ Ubuntu 24.04
-		"bookworm": "jammy",  // Debian 12 ≈ Ubuntu 22.04
-		"bullseye": "focal",  // Debian 11 ≈ Ubuntu 20.04
-		"buster":   "bionic", // Debian 10 ≈ Ubuntu 18.04
-		"stretch":  "xenial", // Debian 9 ≈ Ubuntu 16.04
-	}
-
-	if ubuntuCodename, ok := debianToUbuntu[s.Codename]; ok {
-		return ubuntuCodename, nil
-	}
-
-	// Static mapping failed - try API fallback
-	ubuntuCodename, err := GetUbuntuCodenameFromAPI(s.Codename)
+	ubuntuCodename, err := (&SystemInfo{
+		OSName:       osName,
+		Codename:     codename,
+		Architecture: sys.Architecture,
+	}).GetUbuntuCodename()
 	if err != nil {
-		// API fallback also failed - unknown Debian version
-		return "", fmt.Errorf("unknown Debian codename '%s' - please update the mapping table (API fallback failed: %v)", s.Codename, err)
+		return nil
 	}
 
-	// API fallback succeeded
-	return ubuntuCodename, nil
+	suites := []string{ubuntuCodename}
+	if lts := GetNearestPastLTS(ubuntuCodename); lts != "" && lts != ubuntuCodename {
+		suites = append(suites, lts)
+	}
+	return suites
 }
 
 // IsUbuntuLTS returns true if the Ubuntu codename is an LTS release
 func IsUbuntuLTS(codename string) bool {
+	codename = strings.ToLower(codename)
 	ltsReleases := map[string]bool{
-		"noble":   true, // 24.04 LTS
-		"jammy":   true, // 22.04 LTS
-		"focal":   true, // 20.04 LTS
-		"bionic":  true, // 18.04 LTS
-		"xenial":  true, // 16.04 LTS
-		"trusty":  true, // 14.04 LTS
+		"noble":  true, // 24.04 LTS
+		"jammy":  true, // 22.04 LTS
+		"focal":  true, // 20.04 LTS
+		"bionic": true, // 18.04 LTS
+		"xenial": true, // 16.04 LTS
+		"trusty": true, // 14.04 LTS
 	}
 	return ltsReleases[codename]
 }
@@ -140,6 +194,8 @@ func IsUbuntuLTS(codename string) bool {
 // GetNearestPastLTS returns the nearest past LTS release for non-LTS Ubuntu releases
 // Returns empty string if already on LTS or unknown codename
 func GetNearestPastLTS(codename string) string {
+	codename = strings.ToLower(codename)
+
 	// If already LTS, no fallback needed
 	if IsUbuntuLTS(codename) {
 		return ""
@@ -148,26 +204,25 @@ func GetNearestPastLTS(codename string) string {
 	// Map non-LTS releases to their nearest past LTS
 	// Ordered from newest to oldest
 	nonLTSToLTS := map[string]string{
-		"questing":  "noble",  // 25.10 → 24.04 LTS
-		"plucky":    "noble",  // 25.04 → 24.04 LTS
-		"oracular":  "noble",  // 24.10 → 24.04 LTS
-		"mantic":    "jammy",  // 23.10 → 22.04 LTS
-		"lunar":     "jammy",  // 23.04 → 22.04 LTS
-		"kinetic":   "jammy",  // 22.10 → 22.04 LTS
-		"impish":    "focal",  // 21.10 → 20.04 LTS
-		"hirsute":   "focal",  // 21.04 → 20.04 LTS
-		"groovy":    "focal",  // 20.10 → 20.04 LTS
-		"eoan":      "bionic", // 19.10 → 18.04 LTS
-		"disco":     "bionic", // 19.04 → 18.04 LTS
-		"cosmic":    "bionic", // 18.10 → 18.04 LTS
+		"questing": "noble",  // 25.10 → 24.04 LTS
+		"plucky":   "noble",  // 25.04 → 24.04 LTS
+		"oracular": "noble",  // 24.10 → 24.04 LTS
+		"mantic":   "jammy",  // 23.10 → 22.04 LTS
+		"lunar":    "jammy",  // 23.04 → 22.04 LTS
+		"kinetic":  "jammy",  // 22.10 → 22.04 LTS
+		"impish":   "focal",  // 21.10 → 20.04 LTS
+		"hirsute":  "focal",  // 21.04 → 20.04 LTS
+		"groovy":   "focal",  // 20.10 → 20.04 LTS
+		"eoan":     "bionic", // 19.10 → 18.04 LTS
+		"disco":    "bionic", // 19.04 → 18.04 LTS
+		"cosmic":   "bionic", // 18.10 → 18.04 LTS
 	}
 
 	if lts, ok := nonLTSToLTS[codename]; ok {
 		return lts
 	}
 
-	// Unknown non-LTS, try the most recent LTS
-	return "noble"
+	return ""
 }
 
 // debianRelease represents a Debian release from endoflife.date API
@@ -179,10 +234,10 @@ type debianRelease struct {
 
 // ubuntuSeries represents an Ubuntu series from Launchpad API
 type ubuntuSeries struct {
-	Name        string `json:"name"`         // "noble", "jammy", etc.
-	Version     string `json:"version"`      // "24.04", "22.04", etc.
+	Name         string `json:"name"`         // "noble", "jammy", etc.
+	Version      string `json:"version"`      // "24.04", "22.04", etc.
 	DateReleased string `json:"datereleased"` // "2024-04-25"
-	Supported   bool   `json:"supported"`
+	Supported    bool   `json:"supported"`
 }
 
 type launchpadResponse struct {

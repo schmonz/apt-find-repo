@@ -22,6 +22,10 @@ func TestLTSMapping(t *testing.T) {
 			t.Errorf("Fallback for %s (%s) is not marked as LTS", codename, lts)
 		}
 	}
+
+	if got := GetNearestPastLTS("future"); got != "" {
+		t.Errorf("Unknown release future got fallback %q, want empty string", got)
+	}
 }
 
 // TestDebianMapping verifies that all known Debian releases have Ubuntu mappings
@@ -53,6 +57,16 @@ func TestDebianMapping(t *testing.T) {
 		if ubuntuCodename != pair.ubuntu {
 			t.Errorf("Debian %s maps to %s, expected %s",
 				pair.debian, ubuntuCodename, pair.ubuntu)
+		}
+	}
+
+	unmapped := []SystemInfo{
+		{OSName: "debian", Codename: "forky", Architecture: "amd64"},
+		{OSName: "linuxmint", Codename: "zena", Architecture: "amd64"},
+	}
+	for _, sysInfo := range unmapped {
+		if ubuntuCodename, err := sysInfo.GetUbuntuCodename(); err == nil {
+			t.Errorf("Unmapped system %+v returned %q with nil error, want error", sysInfo, ubuntuCodename)
 		}
 	}
 }

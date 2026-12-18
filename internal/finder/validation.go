@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 )
@@ -388,67 +389,61 @@ func FilterSourcesForSystem(sources []string, sysInfo *SystemInfo) []string {
 	return result
 }
 
+func isPPASource(debURL string) bool {
+	u, err := url.Parse(debURL)
+	if err != nil {
+		return false
+	}
+	host := strings.ToLower(u.Hostname())
+	return host == "ppa.launchpad.net" || host == "ppa.launchpadcontent.net"
+}
+
 // scoreSource assigns a score to a deb source based on system match
 // Higher score = better match
 func scoreSource(source string, sysInfo *SystemInfo) int {
 	score := 0
 
 	// Parse the source line
-	_, dist, _, err := parseDebLine(source)
+	debURL, dist, _, err := parseDebLine(source)
 	if err != nil {
 		return -1000 // Invalid source
 	}
 
 	sourceLower := strings.ToLower(source)
 	dist = strings.ToLower(dist)
+	osName := strings.ToLower(sysInfo.OSName)
+	arch := strings.ToLower(sysInfo.Architecture)
 
 	// Check architecture match
-	if strings.Contains(sourceLower, "arch="+sysInfo.Architecture) ||
+	if strings.Contains(sourceLower, "arch="+arch) ||
 		strings.Contains(sourceLower, "$(dpkg --print-architecture)") {
 		score += 100
 	} else if strings.Contains(sourceLower, "arch=") {
 		// Has arch specified but doesn't match ours
 		archPattern := regexp.MustCompile(`arch=([a-z0-9]+)`)
 		if match := archPattern.FindStringSubmatch(sourceLower); len(match) > 1 {
-			if match[1] != sysInfo.Architecture && match[1] != "all" {
+			if match[1] != arch && match[1] != "all" {
 				return -1000 // Wrong architecture, skip
 			}
 		}
 	}
 
+	ppa := isPPASource(debURL)
+	allowed := allowedSuites(*sysInfo, ppa)
+
 	// Check distribution/codename match
-	if dist == sysInfo.Codename {
-		score += 1000 // Exact codename match (highest priority)
-	} else if dist == sysInfo.OSName {
+	if idx := slices.Index(allowed, dist); idx == 0 {
+		score += 1000 // Exact primary suite match (highest priority)
+	} else if idx > 0 {
+		score += 500 // Allowed mapped fallback suite (PPA only)
+	} else if ppa {
+		return -1000 // PPAs allow only exact or explicitly mapped suites
+	} else if dist == osName {
 		score += 500 // OS name match (ubuntu, debian)
 	} else if dist == "stable" || dist == "any" {
 		score += 100 // Generic stable/any
-	} else if dist == "testing" || dist == "unstable" || dist == "sid" {
-		// Debian suite names - valid but not preferred
-		if sysInfo.OSName == "debian" {
-			score += 50 // Valid for debian
-		} else {
-			return -1000 // These are debian-only
-		}
 	} else {
-		// Check if it's a different codename for same OS
-		knownCodenames := map[string]string{
-			"jammy":    "ubuntu",
-			"focal":    "ubuntu",
-			"noble":    "ubuntu",
-			"mantic":   "ubuntu",
-			"bookworm": "debian",
-			"bullseye": "debian",
-			"buster":   "debian",
-			"trixie":   "debian",
-		}
-		if knownOS, ok := knownCodenames[dist]; ok {
-			if knownOS == sysInfo.OSName {
-				score += 50 // Same OS but different version
-			} else {
-				return -1000 // Different OS, skip
-			}
-		}
+		return -1000 // Unmatched or unrelated release suite
 	}
 
 	// Prefer stable over testing/unstable (but don't filter out completely)
