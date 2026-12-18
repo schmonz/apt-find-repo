@@ -139,10 +139,14 @@ func TestInspectKeyRejectsSecretAndAmbiguous(t *testing.T) {
 		}
 	})
 
-	t.Run("two-public-keys", func(t *testing.T) {
+	t.Run("two-public-keys-archive-keyring", func(t *testing.T) {
 		combined := append(slices.Clone(keyAsc), wrongAsc...)
-		if _, err := inspectKey(ctx, combined); err == nil {
-			t.Fatal("expected inspectKey to reject ambiguous multi-key material")
+		got, err := inspectKey(ctx, combined)
+		if err != nil {
+			t.Fatalf("expected inspectKey to accept multi-key public archive keyring: %v", err)
+		}
+		if len(got.Fingerprints) != 2 {
+			t.Fatalf("expected 2 primary fingerprints, got %v", got.Fingerprints)
 		}
 	})
 

@@ -206,10 +206,20 @@ func newVerifier(fetch Fetch, sys SystemInfo, aptTimeout time.Duration) Verify {
 		}
 
 		if expected := strings.ToUpper(strings.TrimSpace(cand.Fingerprint)); expected != "" {
-			if !strings.EqualFold(key.Fingerprint, expected) {
+			if len(key.Fingerprints) > 1 {
 				return Result{}, &verifyError{
 					reason: reasonFingerprint,
-					err:    fmt.Errorf("key fingerprint %s does not match expected %s", key.Fingerprint, expected),
+					err:    fmt.Errorf("key contains %d primary keys, expected single key matching %s", len(key.Fingerprints), expected),
+				}
+			}
+			actual := key.Fingerprint
+			if len(key.Fingerprints) == 1 {
+				actual = key.Fingerprints[0]
+			}
+			if !strings.EqualFold(actual, expected) {
+				return Result{}, &verifyError{
+					reason: reasonFingerprint,
+					err:    fmt.Errorf("key fingerprint %s does not match expected %s", actual, expected),
 				}
 			}
 		}

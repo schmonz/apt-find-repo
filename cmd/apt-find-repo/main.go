@@ -195,7 +195,11 @@ func writeSummary(w io.Writer, result finder.Result) error {
 	if _, err := fmt.Fprintf(w, "Key URL: %s\n", result.Candidate.KeyURL); err != nil {
 		return err
 	}
-	if _, err := fmt.Fprintf(w, "Fingerprint: %s\n", result.Key.Fingerprint); err != nil {
+	fingerprint := result.Key.Fingerprint
+	if len(result.Key.Fingerprints) > 0 {
+		fingerprint = strings.Join(result.Key.Fingerprints, ", ")
+	}
+	if _, err := fmt.Fprintf(w, "Fingerprint: %s\n", fingerprint); err != nil {
 		return err
 	}
 	if result.Candidate.Fallback != "" {

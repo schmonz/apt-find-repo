@@ -794,6 +794,21 @@ echo "deb [signed-by=/etc/apt/keyrings/b.gpg] https://b.test/apt noble main"</pr
 			t.Fatalf("expected fingerprint mismatch error, got %v", err)
 		}
 
+		// Multi-key archive keyrings must be rejected when an exact PPA fingerprint is expected.
+		wrongAsc, err := os.ReadFile(filepath.Join("../../testdata/apt/wrong-key.asc"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		multiVerify := NewVerifier(func(_ context.Context, _ string) ([]byte, error) {
+			return append(slices.Clone(keyAsc), wrongAsc...), nil
+		}, ubuntuNoble)
+		ppaCand := cand
+		ppaCand.Fingerprint = k.Fingerprint
+		_, err = multiVerify(context.Background(), ppaCand, "demo*")
+		if err == nil || !strings.Contains(err.Error(), "expected single key") {
+			t.Fatalf("expected single-key PPA rejection for multi-key keyring, got %v", err)
+		}
+
 		got := matchPackages("g++*", []string{"g++", "gxx", "g++-13", "g++", "libg++"})
 		if !slices.Equal(got, []string{"g++", "g++-13"}) {
 			t.Fatalf("matchPackages(g++*) = %v", got)

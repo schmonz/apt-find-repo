@@ -86,6 +86,22 @@ func TestPreview(t *testing.T) {
 		}
 	}
 
+	t.Run("displays-all-keyring-fingerprints", func(t *testing.T) {
+		multi := sampleResult()
+		multi.Key.Fingerprints = []string{
+			"0123456789ABCDEF0123456789ABCDEF01234567",
+			"89ABCDEF0123456789ABCDEF0123456789ABCDEF",
+		}
+		var out bytes.Buffer
+		if err := writeSummary(&out, multi); err != nil {
+			t.Fatalf("writeSummary: %v", err)
+		}
+		want := "Fingerprint: 0123456789ABCDEF0123456789ABCDEF01234567, 89ABCDEF0123456789ABCDEF0123456789ABCDEF\n"
+		if !strings.Contains(out.String(), want) {
+			t.Fatalf("summary missing multi-key fingerprints %q:\n%s", want, out.String())
+		}
+	})
+
 	t.Run("matches-installed-source-byte-for-byte", func(t *testing.T) {
 		root := t.TempDir()
 		origRoot := aptRoot

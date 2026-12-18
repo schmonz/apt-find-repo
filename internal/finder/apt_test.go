@@ -131,6 +131,34 @@ func TestInspectKey(t *testing.T) {
 		}
 	})
 
+	t.Run("multi-key-binary-archive-keyring", func(t *testing.T) {
+		multiGpg := append(slices.Clone(keyGpg), wrongGpg...)
+		k, err := inspectKey(ctx, multiGpg)
+		if err != nil {
+			t.Fatalf("inspectKey multi-key binary: %v", err)
+		}
+		if k.Extension != ".gpg" || k.Fingerprint != fixtureKeyFPR {
+			t.Fatalf("got ext=%q fpr=%q", k.Extension, k.Fingerprint)
+		}
+		if !slices.Equal(k.Fingerprints, []string{fixtureKeyFPR, wrongKeyFPR}) {
+			t.Fatalf("fingerprints = %v, want [%s %s]", k.Fingerprints, fixtureKeyFPR, wrongKeyFPR)
+		}
+	})
+
+	t.Run("multi-key-armored-archive-keyring", func(t *testing.T) {
+		multiAsc := append(slices.Clone(keyAsc), wrongAsc...)
+		k, err := inspectKey(ctx, multiAsc)
+		if err != nil {
+			t.Fatalf("inspectKey multi-key armored: %v", err)
+		}
+		if k.Extension != ".asc" || k.Fingerprint != fixtureKeyFPR {
+			t.Fatalf("got ext=%q fpr=%q", k.Extension, k.Fingerprint)
+		}
+		if !slices.Equal(k.Fingerprints, []string{fixtureKeyFPR, wrongKeyFPR}) {
+			t.Fatalf("fingerprints = %v, want [%s %s]", k.Fingerprints, fixtureKeyFPR, wrongKeyFPR)
+		}
+	})
+
 	// High-entropy non-PGP bytes that would fool the old heuristic.
 	randomBinary := make([]byte, 128)
 	for i := range randomBinary {
@@ -148,9 +176,9 @@ func TestInspectKey(t *testing.T) {
 		{name: "random-binary", data: randomBinary},
 		{name: "secret-armored", data: secAsc},
 		{name: "secret-binary", data: secGpg},
-		{name: "ambiguous-two-keys-armored", data: append(slices.Clone(keyAsc), wrongAsc...)},
-		{name: "ambiguous-two-keys-binary", data: append(slices.Clone(keyGpg), wrongGpg...)},
 		{name: "public-plus-secret", data: append(slices.Clone(keyAsc), secAsc...)},
+		{name: "public-plus-secret-binary", data: append(slices.Clone(keyGpg), secGpg...)},
+		{name: "prose-between-armor-blocks", data: append(append(slices.Clone(keyAsc), []byte("\nintervening prose\n")...), wrongAsc...)},
 		{name: "leading-prose-armored", data: append([]byte("leading prose\n"), keyAsc...)},
 		{name: "trailing-garbage-armored", data: append(slices.Clone(keyAsc), []byte("\ntrailing garbage\n")...)},
 		{name: "trailing-garbage-binary", data: append(slices.Clone(keyGpg), []byte("junk")...)},
@@ -490,12 +518,12 @@ func TestParseGPGColonsLongUID(t *testing.T) {
 		"fpr:::::::::" + fixtureSubkeyFPR + ":",
 	}, "\n") + "\n"
 
-	fpr, err := parseGPGColons(strings.NewReader(input))
+	fprs, err := parseGPGColons(strings.NewReader(input))
 	if err != nil {
 		t.Fatalf("parseGPGColons failed on >64 KiB UID line: %v", err)
 	}
-	if fpr != fixtureKeyFPR {
-		t.Fatalf("fpr = %q, want %s", fpr, fixtureKeyFPR)
+	if !slices.Equal(fprs, []string{fixtureKeyFPR}) {
+		t.Fatalf("fprs = %v, want [%s]", fprs, fixtureKeyFPR)
 	}
 }
 

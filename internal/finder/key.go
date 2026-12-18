@@ -14,10 +14,13 @@ import (
 )
 
 // Key holds validated OpenPGP public key material and derived metadata.
+// Fingerprint holds the first primary key fingerprint; Fingerprints holds all
+// primary public key fingerprints present in the keyring (e.g. rotated vendor archive keyrings).
 type Key struct {
-	Data        []byte
-	Extension   string
-	Fingerprint string
+	Data         []byte
+	Extension    string
+	Fingerprint  string
+	Fingerprints []string
 }
 
 const maxGPGLineBytes = 1024 * 1024
@@ -51,19 +54,35 @@ func isValidFingerprint(s string) bool {
 	return true
 }
 
-func hasSinglePublicArmorBlock(data []byte) bool {
+func hasOnlyPublicArmorBlocks(data []byte) bool {
 	if bytes.Contains(data, pgpBeginPrivate) || bytes.Contains(data, pgpEndPrivate) {
 		return false
 	}
-	return bytes.Count(data, pgpBeginPublic) == 1 &&
-		bytes.Count(data, pgpEndPublic) == 1 &&
-		bytes.Count(data, pgpBeginAny) == 1 &&
-		bytes.Count(data, pgpEndAny) == 1
+	beginCount := bytes.Count(data, pgpBeginPublic)
+	if beginCount == 0 ||
+		bytes.Count(data, pgpEndPublic) != beginCount ||
+		bytes.Count(data, pgpBeginAny) != beginCount ||
+		bytes.Count(data, pgpEndAny) != beginCount {
+		return false
+	}
+	rest := bytes.TrimSpace(data)
+	for len(rest) > 0 {
+		if !bytes.HasPrefix(rest, pgpBeginPublic) {
+			return false
+		}
+		endIdx := bytes.Index(rest, pgpEndPublic)
+		if endIdx < 0 {
+			return false
+		}
+		rest = bytes.TrimSpace(rest[endIdx+len(pgpEndPublic):])
+	}
+	return true
 }
 
 // inspectKey validates OpenPGP public key bytes with GnuPG in an isolated temporary home.
-// It requires exactly one primary public key fingerprint, rejects secret or ambiguous
-// material, derives ".asc" or ".gpg" from the validated bytes, and preserves subkeys.
+// It accepts one or more primary public keys (as used in rotated vendor archive keyrings),
+// rejects secret or malformed material, derives ".asc" or ".gpg" from the validated bytes,
+// and preserves subkeys.
 func inspectKey(ctx context.Context, data []byte) (Key, error) {
 	trimmed := bytes.TrimSpace(data)
 	if len(trimmed) == 0 {
@@ -79,8 +98,8 @@ func inspectKey(ctx context.Context, data []byte) (Key, error) {
 		if !bytes.HasSuffix(trimmed, pgpEndPublic) {
 			return Key{}, fmt.Errorf("armored key has trailing data or missing end marker")
 		}
-		if !hasSinglePublicArmorBlock(trimmed) {
-			return Key{}, fmt.Errorf("ambiguous armored key material")
+		if !hasOnlyPublicArmorBlocks(trimmed) {
+			return Key{}, fmt.Errorf("invalid armored key material")
 		}
 		ext = ".asc"
 	} else if bytes.Contains(trimmed, pgpBeginAny) || bytes.Contains(trimmed, pgpEndAny) {
@@ -131,24 +150,25 @@ func inspectKey(ctx context.Context, data []byte) (Key, error) {
 		return Key{}, fmt.Errorf("gpg rejected key: %w: %s", err, strings.TrimSpace(stderr.String()))
 	}
 
-	primaryFPR, err := parseGPGColons(&stdout)
+	fprs, err := parseGPGColons(&stdout)
 	if err != nil {
 		return Key{}, err
 	}
 
 	return Key{
-		Data:        slices.Clone(data),
-		Extension:   ext,
-		Fingerprint: primaryFPR,
+		Data:         slices.Clone(data),
+		Extension:    ext,
+		Fingerprint:  fprs[0],
+		Fingerprints: fprs,
 	}, nil
 }
 
-func parseGPGColons(r io.Reader) (string, error) {
+func parseGPGColons(r io.Reader) ([]string, error) {
 	var (
-		pubCount        int
-		primaryFPRCount int
-		primaryFPR      string
-		inPrimary       bool
+		pubCount      int
+		fprs          []string
+		inPrimary     bool
+		sawPrimaryFPR bool
 	)
 
 	scanner := bufio.NewScanner(r)
@@ -160,31 +180,44 @@ func parseGPGColons(r io.Reader) (string, error) {
 		}
 		switch fields[0] {
 		case "pub":
+			if inPrimary && !sawPrimaryFPR {
+				return nil, fmt.Errorf("primary public key missing fingerprint")
+			}
 			pubCount++
 			inPrimary = true
+			sawPrimaryFPR = false
 		case "sub":
+			if inPrimary && !sawPrimaryFPR {
+				return nil, fmt.Errorf("primary public key missing fingerprint")
+			}
 			inPrimary = false
 		case "sec", "ssb":
-			return "", fmt.Errorf("secret key material is not permitted")
+			return nil, fmt.Errorf("secret key material is not permitted")
 		case "fpr":
 			if inPrimary {
-				if len(fields) <= 9 || !isValidFingerprint(fields[9]) {
-					return "", fmt.Errorf("invalid primary key fingerprint")
+				if sawPrimaryFPR {
+					return nil, fmt.Errorf("duplicate primary key fingerprint")
 				}
-				primaryFPRCount++
-				primaryFPR = strings.ToUpper(fields[9])
+				if len(fields) <= 9 || !isValidFingerprint(fields[9]) {
+					return nil, fmt.Errorf("invalid primary key fingerprint")
+				}
+				sawPrimaryFPR = true
+				fprs = append(fprs, strings.ToUpper(fields[9]))
 			}
 		}
 	}
 	if err := scanner.Err(); err != nil {
-		return "", fmt.Errorf("scan gpg output: %w", err)
+		return nil, fmt.Errorf("scan gpg output: %w", err)
 	}
 
-	if pubCount != 1 {
-		return "", fmt.Errorf("expected 1 primary public key, got %d", pubCount)
+	if pubCount == 0 {
+		return nil, fmt.Errorf("expected at least 1 primary public key, got 0")
 	}
-	if primaryFPRCount != 1 || primaryFPR == "" {
-		return "", fmt.Errorf("expected 1 primary key fingerprint, got %d", primaryFPRCount)
+	if inPrimary && !sawPrimaryFPR {
+		return nil, fmt.Errorf("primary public key missing fingerprint")
 	}
-	return primaryFPR, nil
+	if len(fprs) != pubCount {
+		return nil, fmt.Errorf("expected %d primary key fingerprints, got %d", pubCount, len(fprs))
+	}
+	return fprs, nil
 }
