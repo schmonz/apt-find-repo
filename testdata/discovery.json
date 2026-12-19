@@ -362,5 +362,84 @@
     "expected_logs": [
       "source=https://pkg.helium.computer/deb suite=stable reason=no matching package"
     ]
+  },
+  {
+    "name": "vscode-comma-arch",
+    "page_url": "https://code.visualstudio.com/docs/setup/linux",
+    "page_file": "webpages/vscode-official.html",
+    "page_source": "saved webpage fixture",
+    "target": { "OSName": "ubuntu", "Codename": "noble", "Architecture": "amd64" },
+    "query": "code",
+    "available_packages": {
+      "https://packages.microsoft.com/repos/code|stable": ["code", "code-insiders"]
+    },
+    "packages_source": "synthetic",
+    "evidence_note": "Saved VS Code HTML with comma-separated deb822 Architectures: amd64,arm64,armhf and synthetic package list.",
+    "expected_uri": "https://packages.microsoft.com/repos/code",
+    "expected_suite": "stable",
+    "expected_key_url": "https://packages.microsoft.com/keys/microsoft.asc",
+    "expected_package": "code"
+  },
+  {
+    "name": "caddy-any-version",
+    "page_url": "https://caddyserver.com/docs/install",
+    "page_file": "webpages/caddy-official.html",
+    "page_source": "saved webpage fixture",
+    "target": { "OSName": "ubuntu", "Codename": "noble", "Architecture": "amd64" },
+    "query": "caddy",
+    "synthetic_links": {
+      "https://dl.cloudsmith.io/public/caddy/stable/debian.deb.txt": "deb [signed-by=/usr/share/keyrings/caddy-stable-archive-keyring.gpg] https://dl.cloudsmith.io/public/caddy/stable/deb/debian any-version main\n",
+      "https://dl.cloudsmith.io/public/caddy/testing/debian.deb.txt": "deb [signed-by=/usr/share/keyrings/caddy-testing-archive-keyring.gpg] https://dl.cloudsmith.io/public/caddy/testing/deb/debian any-version main\n"
+    },
+    "available_packages": {
+      "https://dl.cloudsmith.io/public/caddy/stable/deb/debian|any-version": ["caddy"]
+    },
+    "packages_source": "synthetic",
+    "evidence_note": "Saved Caddy HTML with synthetic Cloudsmith debian.deb.txt lists using any-version suite; testing channel is excluded.",
+    "expected_uri": "https://dl.cloudsmith.io/public/caddy/stable/deb/debian",
+    "expected_suite": "any-version",
+    "expected_key_url": "https://dl.cloudsmith.io/public/caddy/stable/gpg.key",
+    "expected_package": "caddy",
+    "expected_logs": [
+      "prerelease channel excluded: testing"
+    ]
+  },
+  {
+    "name": "syncthing-vendor-suite",
+    "page_url": "https://apt.syncthing.net/",
+    "page_file": "webpages/syncthing-official.html",
+    "page_source": "saved webpage fixture",
+    "target": { "OSName": "ubuntu", "Codename": "noble", "Architecture": "amd64" },
+    "query": "syncthing",
+    "available_packages": {
+      "https://apt.syncthing.net/|syncthing": ["syncthing", "syncthing-discosrv"]
+    },
+    "packages_source": "synthetic",
+    "evidence_note": "Saved Syncthing HTML using host-label vendor suite syncthing (stable-v2 component); candidate prerelease channel excluded.",
+    "expected_uri": "https://apt.syncthing.net/",
+    "expected_suite": "syncthing",
+    "expected_key_url": "https://syncthing.net/release-key.gpg",
+    "expected_package": "syncthing",
+    "expected_logs": [
+      "prerelease channel excluded: candidate"
+    ]
+  },
+  {
+    "name": "postgresql-codename-pgdg",
+    "synthetic": true,
+    "page_url": "https://www.postgresql.org/download/linux/ubuntu/",
+    "page_html": "<html><body><pre>curl -fsSL https://www.postgresql.org/media/keys/ACCC4CF8.asc | sudo tee /usr/share/keyrings/pgdg.asc\necho \"deb [signed-by=/usr/share/keyrings/pgdg.asc] https://apt.postgresql.org/pub/repos/apt $(lsb_release -cs)-pgdg main\" | sudo tee /etc/apt/sources.list.d/pgdg.list</pre></body></html>",
+    "page_source": "synthetic HTML",
+    "target": { "OSName": "ubuntu", "Codename": "noble", "Architecture": "amd64" },
+    "query": "postgresql",
+    "available_packages": {
+      "https://apt.postgresql.org/pub/repos/apt|noble-pgdg": ["postgresql", "postgresql-17"]
+    },
+    "packages_source": "synthetic",
+    "evidence_note": "Synthetic HTML matching PGDG $(lsb_release -cs)-pgdg suite pattern with synthetic package list.",
+    "expected_uri": "https://apt.postgresql.org/pub/repos/apt",
+    "expected_suite": "noble-pgdg",
+    "expected_key_url": "https://www.postgresql.org/media/keys/ACCC4CF8.asc",
+    "expected_package": "postgresql"
   }
 ]

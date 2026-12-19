@@ -22,7 +22,7 @@ go test ./internal/finder -run 'DiscoveryCorpus|VerifiedDiscovery' -v
 
 ## Test Suites and Fixtures
 
-- **Acceptance corpus (`TestDiscoveryCorpus` + `testdata/discovery.json`)**: Exercises `Finder.Find` across 18 cases (saved HTML/list/Packages fixtures plus explicitly labeled synthetic pages/scripts/lists/downstream responses, including `tailscale-resolute-via-install-script`, `helium-bin-match`, and `helium-browser-miss-hints-available` with `expected_error_contains`). Reports per-case outcomes and requires `len(cases) >= 12` with `wrong=0`, `missed=0`, and `unexpectedSuccess=0`.
+- **Acceptance corpus (`TestDiscoveryCorpus` + `testdata/discovery.json`)**: Exercises `Finder.Find` across 22 cases (saved HTML/list/Packages fixtures plus explicitly labeled synthetic pages/scripts/lists/downstream responses, including `vscode-comma-arch`, `caddy-any-version`, `syncthing-vendor-suite`, `postgresql-codename-pgdg`, `tailscale-resolute-via-install-script`, `helium-bin-match`, and `helium-browser-miss-hints-available` with `expected_error_contains`). Reports per-case outcomes and requires `len(cases) >= 12` with `wrong=0`, `missed=0`, and `unexpectedSuccess=0`.
 - **Full-path local verified discovery (`TestVerifiedDiscovery`)**: Routes a synthetic documentation page on a loopback `httptest.Server` through the real `NewFetch` (with a loopback-only `RoundTripper`), parser, `inspectKey`, `checkAPT`, and `matchPackages` against the signed local APT repository in `testdata/apt/`. Verifies `demo-arm` succeeds on `arm64`, fails with `no matching package` on `amd64`, and fails with `apt verification failed` when the `Packages` index is altered. Kept separate from simulated vendor outcomes in `testdata/discovery.json`.
 - **Isolated APT & key gate (`TestInspectKey`, `TestIsolatedAPT` in `internal/finder/apt_test.go`)**: Uses disposable signed repositories and public keys in `testdata/apt/` (`repo/`, `flat/`, `expired/`, `key.{asc,gpg}`, `wrong-key.{asc,gpg}`). No private keys are committed.
 - **Fixture directories (`testdata/`)**:
@@ -60,10 +60,10 @@ APT_FIND_REPO_LIVE_PPA=ppa:owner/name go test -tags=integration -count=1 ./inter
 
 ### Live Discovery Canary
 
-`testdata/live_canary.json` defines curated blocking explicit-URL probes (`mode: "url"`) and advisory no-URL `ddgr` search probes (`mode: "search"`):
+`testdata/live_canary.json` defines 12 blocking probes (11 explicit-URL vendor pages including Docker, Brave, Kubernetes, Tailscale, Helium, GoLand, 1Password, VS Code, Caddy, Syncthing, and PostgreSQL, plus 1 direct Launchpad PPA probe `launchpad-noson`) and 3 advisory no-URL web-search probes (`mode: "search"`):
 
 ```sh
-# Blocking explicit-URL probes only
+# Blocking explicit-URL and Launchpad PPA probes (no ddgr required)
 make canary
 
 # Include advisory no-URL ddgr search probes (DDG HTTP 202 rate-limits are reported as RATE_LIMITED)

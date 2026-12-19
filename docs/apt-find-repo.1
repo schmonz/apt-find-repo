@@ -6,6 +6,7 @@ apt-find-repo \- find, verify, preview, and configure third-party APT repositori
 [\fB\-v\fR]
 [\fB\-\-dry\-run\fR]
 [\fB\-\-exact\fR]
+[\fB\-\-search\fR \fIbackend\fR]
 .I package\-glob
 [\fIurl\fR]
 .SH DESCRIPTION
@@ -33,6 +34,15 @@ deb822 stanza without requiring root privileges or modifying \fI/etc/apt/\fR.
 Match the exact package name instead of appending a trailing \fB*\fR wildcard.
 Wildcards (\fB*\fR and \fB?\fR) are rejected when \fB\-\-exact\fR is set.
 .TP
+.BI \-\-search " backend"
+Select the search backend when \fIurl\fR is omitted: \fBauto\fR (default),
+\fBkagi\fR (\fBKAGI_API_KEY\fR), \fBbrave\fR (\fBBRAVE_API_KEY\fR),
+\fBsearxng\fR (\fBAPT_FIND_REPO_SEARXNG_URL\fR, HTTPS required unless loopback),
+\fBddgr\fR, \fBgithub\fR (optional \fBGITHUB_TOKEN\fR), or \fBlaunchpad\fR.
+In \fBauto\fR mode, configured web APIs are tried before \fBddgr\fR, falling
+back to GitHub repository search, Launchpad PPA search, and \fBddgr\fR PPA
+search. API keys are never written to logs or error messages.
+.TP
 .I package\-glob
 Package name or glob pattern. Only \fB*\fR and \fB?\fR act as wildcards; all
 other characters match literally against the full package name. A bare name
@@ -41,11 +51,12 @@ without wildcards gets \fB*\fR appended for prefix matching unless
 .TP
 .I url
 Optional HTTP(S) URL of a page containing repository installation
-instructions. When omitted, \fBddgr\fR is used to search the web.
+instructions. When omitted, the configured search pipeline is used.
 .SH PROVENANCE, FALLBACK, AND TRUST LIMITS
-Keys must parse under GnuPG as a single OpenPGP public key (secret keys,
-garbage, trailing data, and multiple primary keys are rejected). For PPAs,
-the downloaded key fingerprint must match the Launchpad API
+Keys must parse under GnuPG as one or more OpenPGP public keys (supporting
+rotated vendor archive keyrings while rejecting secret keys, garbage, trailing
+data, and intervening prose). For PPAs, the keyring must contain a single
+primary key whose fingerprint matches the Launchpad API
 \fBsigning_key_fingerprint\fR. Each candidate is verified with
 \fBSigned-By\fR only using \fBapt-get update \-\-error-on=any\fR and
 \fBapt-cache dumpavail\fR inside a temporary APT root with host sources,
@@ -62,8 +73,11 @@ output before running with \fBsudo\fR.
 \fB/etc/os-release\fR prefers a nonempty \fBUBUNTU_CODENAME\fR over
 \fBVERSION_CODENAME\fR regardless of line order (for example, Linux Mint 22
 \fBzena\fR targets Ubuntu \fBnoble\fR). Ordinary sources allow only the native
-codename, generic suites (\fI<os>\fR, \fBstable\fR, \fBany\fR), or generic
-flat suites without an incompatible codename in the URI path.
+codename (or \fI<native>\fB\-\fI<suffix>\fR such as \fBresolute\-pgdg\fR
+with a non-prerelease suffix), generic suites (\fI<os>\fR, \fBstable\fR,
+\fBany\fR, \fBany\-version\fR), host-matching non-codename vendor suites
+(such as \fBsyncthing\fR on \fBapt.syncthing.net\fR), or generic flat suites
+without an incompatible codename in the URI path.
 Non-LTS-to-LTS fallbacks and Debian-to-Ubuntu mappings apply only to Ubuntu
 PPAs (\fBppa.launchpad.net\fR, \fBppa.launchpadcontent.net\fR) and are labeled
 in the \fBFallback:\fR line; unknown releases receive no invented fallback.

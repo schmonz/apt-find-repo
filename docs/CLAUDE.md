@@ -36,7 +36,7 @@ Keep installation strictly separate from `internal/finder/` so discovery tests c
 
 ### `cmd/apt-find-repo/`
 
-- `main.go`: Parses flags, wires `DetectSystem`, `NewFetch`, `Search`, `NewVerifier`, and `Finder.Find`, prints provenance summary (`Page`, `URI`, `Suite`, optional `Components`, `Architecture`, `Packages`, `Key URL`, `Fingerprint`, optional `Fallback`), handles `--dry-run`, and runs optional `etckeeper` commits before/after installation when `/etc/.git` exists.
+- `main.go`: Parses flags (`-v`, `--dry-run`, `--exact`, `--search`), wires `DetectSystem`, `NewFetch`, `NewConfiguredSearch`, `NewVerifier`, and `Finder.Find`, prints provenance summary (`Page`, `URI`, `Suite`, optional `Components`, `Architecture`, `Packages`, `Key URL`, `Fingerprint`, optional `Fallback`), handles `--dry-run`, and runs optional `etckeeper` commits before/after installation when `/etc/.git` exists.
 - `install.go`: Sanitizes base names, renders install plans, verifies target key/source paths do not exist, writes temp files with `fsync`, publishes via hard links (`os.Link`) so competing writers are never clobbered, and rolls back a newly linked key only if its file identity still matches.
 
 ### `internal/finder/`
@@ -47,15 +47,15 @@ Keep installation strictly separate from `internal/finder/` so discovery tests c
 - `parser.go`: Deterministic static HTML/text extraction into instruction-scoped `Evidence` groups (`Keys`, `Sources`, `Lists`, `Scripts`, `PPAs`). Excludes `<script>`/`<style>` payloads; never executes JavaScript or shell commands.
 - `ppa.go`: Resolves explicit `ppa:owner/name` references via one Launchpad API call and binds the archive's 40-hex `signing_key_fingerprint` to its keyserver URL and `ppa.launchpadcontent.net` source.
 - `fetch.go`: Bounded HTTP(S) fetcher (`15s` timeout, HTTP/HTTPS only including redirects, max 10 redirects, HTTP `200 OK`, `8 MiB` decoded body limit).
-- `search.go`: Runs `ddgr` (`15s` timeout, requests `25` results), surfaces stderr errors even when `ddgr` exits 0 with empty JSON (wrapping `errSearchRateLimited` for HTTP 202/429 or rate-limit messages), excludes low-signal/tutorial hosts with host/path boundary checks, prefers hostname label matches, and returns up to `10` URLs.
-- `key.go`: Validates OpenPGP public key bytes via `gpg --show-keys` in an isolated temp homedir. Requires exactly one primary public key fingerprint; rejects secret keys, garbage, trailing data, and multiple keys; preserves subkeys; derives `.asc` or `.gpg` from validated bytes.
+- `search.go`, `search_web.go`, `search_indexes.go`: `SearchProvider` interface, `NewMultiSearch` failover orchestrator, `NewConfiguredSearch` (`auto`, `kagi`, `brave`, `searxng`, `ddgr`, `github`, `launchpad`), Kagi/Brave/SearXNG JSON web search providers (HTTPS-only except loopback, secret-free errors), GitHub Repository Search API + Launchpad PPA static HTML search providers, and `ddgr` runner with rate-limit detection (`errSearchRateLimited`), exclusion rules, GitHub root expansion, and hostname-label ranking.
+- `key.go`: Validates OpenPGP public key bytes via `gpg --show-keys` in an isolated temp homedir. Accepts one or more primary public keys (supporting rotated vendor archive keyrings and recording all fingerprints in `Key.Fingerprints`); rejects secret keys, garbage, trailing data, and intervening prose; preserves subkeys; derives `.asc` or `.gpg` from validated bytes. PPAs still enforce a strict single-key fingerprint match in `discover.go`.
 - `apt.go`: Runs `apt-get update --error-on=any` and `apt-cache dumpavail` inside a fresh temporary APT root (`APT_CONFIG` override, host sources/status/hooks isolated, `Acquire::Retries "0"`, `Acquire::http::Timeout "15"`, `Acquire::https::Timeout "15"`, insecure/weak/unauthenticated repos disabled). Uses `_apt` sandbox permissions when running as root.
 - `packages.go`: Streams Debian `Packages`/`dumpavail` records filtered to target architecture or `all`, and performs literal-safe `*`/`?` glob matching against complete package names.
 - `discover.go`: `Finder.Find` and `NewVerifier` orchestration, retries past confirmed misses and non-fatal verification failures, enforces budgets (`90s` overall, `30s` per-candidate APT verification timeout, `8` linked docs/scripts/PPA lookups per page, 1 script level + 1 list level, `32` candidates/page without permanently discarding overflow seen on later pages), stops immediately on cancellation/discovery deadline/`exec.ErrNotFound`, and formats exhaustion/timeout errors with counts and reasons.
 
 ## Provenance, Trust Limits, and Dependencies
 
-- Runtime dependencies: `apt-get`, `apt-cache`, `dpkg`, `gpg`. `ddgr` is required only when `[url]` is omitted. `etckeeper` is optional. Root is required only for writes to `/etc/apt/`.
+- Runtime dependencies: `apt-get`, `apt-cache`, `dpkg`, `gpg`. `ddgr` is optional (used as zero-config web search fallback when `[url]` is omitted and no API/SearXNG backend is configured; GitHub and Launchpad PPA search work without `ddgr`). `etckeeper` is optional. Root is required only for writes to `/etc/apt/`.
 - Go dependency: `github.com/PuerkitoBio/goquery` (standard library otherwise).
 - Verification proves metadata matches the key advertised on the page (or Launchpad API for PPAs), not that the page or software is trustworthy. Keep `--dry-run` prominent in user guidance.
 
@@ -69,7 +69,7 @@ go vet ./...
 go build ./...
 git diff --check
 
-# Focused acceptance corpus (18 cases) and loopback full-path test
+# Focused acceptance corpus (22 cases) and loopback full-path test
 go test ./internal/finder -run 'DiscoveryCorpus|VerifiedDiscovery' -v
 
 # Build binary / Debian package / manpage preview

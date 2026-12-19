@@ -131,6 +131,42 @@ func TestLiveCanary(t *testing.T) {
 				detail: formatLiveCanaryResult(res),
 			})
 
+		case "launchpad":
+			var logBuf bytes.Buffer
+			lp := NewLaunchpadProvider(fetch)
+			f := Finder{
+				System: tc.Target,
+				Fetch:  fetch,
+				Search: lp.Search,
+				Verify: NewVerifier(fetch, tc.Target),
+				Log:    &logBuf,
+			}
+			res, err := f.Find(context.Background(), tc.Query, "")
+			if err != nil {
+				urlFailures++
+				outcomes = append(outcomes, liveCanaryOutcome{
+					tc:     tc,
+					status: "FAIL",
+					detail: err.Error(),
+				})
+				continue
+			}
+			if mismatch := checkLiveCanaryMatch(tc, res); mismatch != "" {
+				urlFailures++
+				outcomes = append(outcomes, liveCanaryOutcome{
+					tc:     tc,
+					status: "FAIL",
+					detail: mismatch,
+				})
+				continue
+			}
+			passed++
+			outcomes = append(outcomes, liveCanaryOutcome{
+				tc:     tc,
+				status: "PASS",
+				detail: formatLiveCanaryResult(res),
+			})
+
 		case "search":
 			if !runSearch {
 				skipped++
@@ -147,11 +183,15 @@ func TestLiveCanary(t *testing.T) {
 			searchExecuted++
 
 			var logBuf bytes.Buffer
+			primarySearch, fallbackSearch, cfgErr := NewConfiguredSearch("auto", nil, &logBuf)
+			if cfgErr != nil {
+				t.Fatalf("case %s: configure search: %v", tc.Name, cfgErr)
+			}
 			f := Finder{
 				System:         tc.Target,
 				Fetch:          fetch,
-				Search:         Search,
-				FallbackSearch: SearchPPA,
+				Search:         primarySearch,
+				FallbackSearch: fallbackSearch,
 				Verify:         NewVerifier(fetch, tc.Target),
 				Log:            &logBuf,
 			}
@@ -245,6 +285,8 @@ func renderLiveCanaryReport(outcomes []liveCanaryOutcome, passed, urlFailures, s
 		repro := fmt.Sprintf("apt-find-repo -v --dry-run %s", shellQuote(out.tc.Query))
 		if out.tc.Mode == "url" {
 			repro += " " + shellQuote(out.tc.URL)
+		} else if out.tc.Mode == "launchpad" {
+			repro = fmt.Sprintf("apt-find-repo -v --dry-run --search launchpad %s", shellQuote(out.tc.Query))
 		}
 		b.WriteString(fmt.Sprintf("| %s | %s | %s | `%s` | %s | %s | `%s` |\n",
 			mdCell(out.tc.Name),

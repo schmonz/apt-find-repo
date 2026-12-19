@@ -49,6 +49,54 @@
     "expected_uri": "http://jetbrains-ppa.s3-website.eu-central-1.amazonaws.com"
   },
   {
+    "name": "1password-official",
+    "mode": "url",
+    "query": "1password",
+    "url": "https://support.1password.com/install-linux/",
+    "target": { "OSName": "ubuntu", "Codename": "noble", "Architecture": "amd64" },
+    "expected_uri": "https://downloads.1password.com/linux/debian/amd64"
+  },
+  {
+    "name": "vscode-official",
+    "mode": "url",
+    "query": "code",
+    "url": "https://code.visualstudio.com/docs/setup/linux",
+    "target": { "OSName": "ubuntu", "Codename": "noble", "Architecture": "amd64" },
+    "expected_uri": "https://packages.microsoft.com/repos/code"
+  },
+  {
+    "name": "caddy-official",
+    "mode": "url",
+    "query": "caddy",
+    "url": "https://caddyserver.com/docs/install",
+    "target": { "OSName": "ubuntu", "Codename": "noble", "Architecture": "amd64" },
+    "expected_uri": "https://dl.cloudsmith.io/public/caddy/stable/deb/debian"
+  },
+  {
+    "name": "syncthing-official",
+    "mode": "url",
+    "query": "syncthing",
+    "url": "https://apt.syncthing.net/",
+    "target": { "OSName": "ubuntu", "Codename": "noble", "Architecture": "amd64" },
+    "expected_uri": "https://apt.syncthing.net/"
+  },
+  {
+    "name": "postgresql-pgdg",
+    "mode": "url",
+    "query": "postgresql",
+    "url": "https://www.postgresql.org/download/linux/ubuntu/",
+    "target": { "OSName": "ubuntu", "Codename": "resolute", "Architecture": "amd64" },
+    "expected_uri": "https://apt.postgresql.org/pub/repos/apt"
+  },
+  {
+    "name": "launchpad-noson",
+    "mode": "launchpad",
+    "query": "noson*",
+    "target": { "OSName": "ubuntu", "Codename": "noble", "Architecture": "amd64" },
+    "expected_uri": "https://ppa.launchpadcontent.net/jlbarriere68/noson-app/ubuntu",
+    "expected_package": "noson-app"
+  },
+  {
     "name": "search-tailscale",
     "mode": "search",
     "query": "tailscale*",

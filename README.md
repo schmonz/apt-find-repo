@@ -18,16 +18,17 @@ $ sudo apt update
 $ sudo apt install goland
 ```
 
-Search automatically (requires `ddgr`):
+Search automatically (uses configured search APIs or `ddgr`, with automatic GitHub and Launchpad PPA fallback):
 
 ```sh
 $ apt-find-repo --dry-run 'tailscale*'
+$ apt-find-repo --dry-run --search launchpad noson
 $ sudo apt-find-repo tailscale
 $ sudo apt update
 $ sudo apt install tailscale
 ```
 
-Pass `-v` to print skipped/rejected candidates, fetch/verification failures, and installation details to stderr.
+Pass `-v` to print skipped/rejected candidates, search-provider failovers, fetch/verification failures, and installation details to stderr. Pass `--search <backend>` (`auto`, `kagi`, `brave`, `searxng`, `ddgr`, `github`, `launchpad`) to target a specific backend; in `auto` mode, configured API backends (`KAGI_API_KEY`, `BRAVE_API_KEY`, `APT_FIND_REPO_SEARXNG_URL` — HTTPS required unless loopback) are tried before `ddgr`, with GitHub repository search (optional `GITHUB_TOKEN`) and Launchpad PPA search as zero-config fallbacks. API tokens are never logged or included in errors.
 
 ## Matching, Preview, and Installation
 
@@ -39,14 +40,14 @@ Pass `-v` to print skipped/rejected candidates, fetch/verification failures, and
 ## Fallback and Prerelease Policy
 
 - **Release detection**: Reads `/etc/os-release` and prefers a nonempty `UBUNTU_CODENAME` over `VERSION_CODENAME` regardless of line order (so Ubuntu-based derivatives such as Linux Mint 22 `zena` target `ubuntu/noble`). Uses `dpkg --print-architecture` for the target architecture.
-- **Ordinary third-party repositories**: Accept only the native codename, generic suites (`<os>`, `stable`, `any`), or generic flat suites (`/`, `./`, `.../stable/`, `.../any/` with no incompatible release codename in the URI path). No cross-release fallback is invented for non-PPA sources.
+- **Ordinary third-party repositories**: Accept only the native codename (or `<native>-<suffix>` such as `resolute-pgdg` when `<suffix>` is not a prerelease token), generic suites (`<os>`, `stable`, `any`, `any-version`), host-matching non-codename vendor suites (such as `syncthing` on `apt.syncthing.net`), or generic flat suites (`/`, `./`, `.../stable/`, `.../any/` with no incompatible release codename in the URI path). No cross-release fallback is invented for non-PPA sources (for example, Signal's hardcoded `xenial` suite is rejected on newer releases).
 - **Ubuntu PPAs (`ppa.launchpad.net`, `ppa.launchpadcontent.net`)**: Allow known Debian-to-Ubuntu mappings (`trixie`->`noble`, `bookworm`->`jammy`, `bullseye`->`focal`, `buster`->`bionic`, `stretch`->`xenial`) and known non-LTS-to-nearest-past-LTS fallbacks (for example, `questing`->`noble`). Unknown non-LTS Ubuntu releases and unmapped Debian or derivative codenames receive no fallback. Any fallback used is labeled in the `Fallback:` summary line.
 - **Ranking**: Native suites are tried before generic suites, which are tried before labeled fallbacks; encounter order breaks ties. Discovery continues past valid repositories that do not supply the requested package.
 - **Prerelease exclusion**: Channels containing tokens such as `alpha`, `beta`, `canary`, `candidate`, `daily`, `dev`, `devel`, `edge`, `experimental`, `insider`, `insiders`, `next`, `nightly`, `preview`, `rc`, `snapshot`, `testing`, or `unstable` are excluded unless the same token appears in the host or path (not query or fragment) of an explicit URL argument.
 
 ## Provenance and Trust Limits
 
-- **What is verified**: Static DOM/text extraction never executes JavaScript or shell commands. Downloaded keys must parse under GnuPG as a single OpenPGP public key (rejecting secret keys, garbage, trailing data, and multiple primary keys). For PPAs, the key fingerprint must match the Launchpad API's `signing_key_fingerprint`. Each candidate is checked inside a fresh isolated temporary APT environment (`Signed-By` only, rejecting trust-override options such as `trusted=yes`, `allow-insecure`, `allow-weak`, `allow-downgrade-to-insecure`, `check-valid-until`, and `check-date`, running `apt-get update --error-on=any` and `apt-cache dumpavail` with `Acquire::Retries "0"` and host status/sources/hooks isolated), and at least one package matching the pattern must exist for the target architecture or `all`.
+- **What is verified**: Static DOM/text extraction never executes JavaScript or shell commands. Downloaded keys must parse under GnuPG as one or more OpenPGP public keys (supporting rotated vendor archive keyrings while rejecting secret keys, garbage, trailing data, and intervening prose). For PPAs, the keyring must contain a single primary key whose fingerprint matches the Launchpad API's `signing_key_fingerprint`. Each candidate is checked inside a fresh isolated temporary APT environment (`Signed-By` only, rejecting trust-override options such as `trusted=yes`, `allow-insecure`, `allow-weak`, `allow-downgrade-to-insecure`, `check-valid-until`, `check-date`, `valid-until-min`, `valid-until-max`, and `date-max-future`, running `apt-get update --error-on=any` and `apt-cache dumpavail` with `Acquire::Retries "0"`, 15s HTTP(S) timeouts, and host status/sources/hooks isolated), and at least one package matching the pattern must exist for the target architecture or `all`.
 - **What is NOT verified**: Cryptographic verification proves repository metadata matches the key advertised by the discovered page (or Launchpad API for PPAs). It does **not** prove the webpage itself is authoritative or that the third-party software is trustworthy. Always inspect the `--dry-run` summary (especially `Page`, `URI`, `Key URL`, `Fingerprint`, `Fallback`, and `Packages`) before installing with `sudo`.
 - **Static extraction limit**: Pages whose installation instructions exist only inside `<script>` JSON or require JavaScript execution produce no candidates.
 
@@ -54,7 +55,7 @@ Pass `-v` to print skipped/rejected candidates, fetch/verification failures, and
 
 - **Linux with APT and dpkg**: `apt-get`, `apt-cache`, and `dpkg`
 - **GnuPG**: `gpg` (used for key inspection)
-- **`ddgr`**: Required only when omitting `[url]` for web search (`apt install ddgr`)
+- **`ddgr`** (optional): Zero-config web search fallback when `[url]` is omitted and no API/SearXNG backend is configured (`apt install ddgr`). Even without `ddgr`, `--search github` / `--search launchpad` and `auto` fallback still discover community GitHub APT repos and Launchpad PPAs.
 - **`etckeeper`** (optional): Automatic `/etc` commits before and after installation
 - **Root access (`sudo`)**: Required only when writing files to `/etc/apt/` (not required for `--dry-run`)
 
