@@ -136,6 +136,12 @@ var excludedSearchRules = []excludedRule{
 	{host: "snapcraft.io"},
 }
 
+// SearchProvider discovers candidate repository URLs or ppa: refs for a package pattern.
+type SearchProvider interface {
+	Name() string
+	Search(ctx context.Context, pattern string) ([]string, error)
+}
+
 // Search invokes ddgr with a 15-second context cap to discover up to ten ranked
 // candidate pages for pattern. It distinguishes empty terms, missing ddgr,
 // failed search execution, invalid JSON, and no remaining candidates.
@@ -224,13 +230,21 @@ func rankURLs(term string, data []byte) ([]string, error) {
 		return nil, fmt.Errorf("invalid search JSON: %w", err)
 	}
 
+	rawURLs := make([]string, 0, len(results))
+	for _, res := range results {
+		rawURLs = append(rawURLs, res.URL)
+	}
+	return rankRawURLs(term, rawURLs), nil
+}
+
+func rankRawURLs(term string, rawURLs []string) []string {
 	cleanTerm := strings.ToLower(normalizeSearchTerm(term))
 	seen := make(map[string]bool)
 	var preferred []string
 	var others []string
 
-	for _, res := range results {
-		raw := strings.TrimSpace(res.URL)
+	for _, rawItem := range rawURLs {
+		raw := strings.TrimSpace(rawItem)
 		u, err := parseFetchURL(raw)
 		if err != nil {
 			continue
@@ -269,7 +283,7 @@ func rankURLs(term string, data []byte) ([]string, error) {
 	if len(ranked) > maxSearchResults {
 		ranked = ranked[:maxSearchResults]
 	}
-	return ranked, nil
+	return ranked
 }
 
 func githubRepoRoot(u *url.URL) string {
