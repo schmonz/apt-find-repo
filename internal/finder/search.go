@@ -234,6 +234,8 @@ func NewConfiguredSearch(mode string, client *http.Client, log io.Writer) (func(
 	kagiKey := strings.TrimSpace(os.Getenv("KAGI_API_KEY"))
 	braveKey := strings.TrimSpace(os.Getenv("BRAVE_API_KEY"))
 	searxURL := strings.TrimSpace(os.Getenv("APT_FIND_REPO_SEARXNG_URL"))
+	githubToken := strings.TrimSpace(os.Getenv("GITHUB_TOKEN"))
+	fetch := NewFetch(client)
 
 	switch m {
 	case "auto":
@@ -252,7 +254,11 @@ func NewConfiguredSearch(mode string, client *http.Client, log io.Writer) (func(
 			primary = append(primary, sp)
 		}
 		primary = append(primary, NewDDGRProvider())
-		fallback := []SearchProvider{NewDDGRPPAProvider()}
+		fallback := []SearchProvider{
+			NewGitHubProvider(githubToken, client),
+			NewLaunchpadProvider(fetch),
+			NewDDGRPPAProvider(),
+		}
 		return NewMultiSearch(primary, true, log), NewMultiSearch(fallback, false, log), nil
 
 	case "kagi":
@@ -281,6 +287,14 @@ func NewConfiguredSearch(mode string, client *http.Client, log io.Writer) (func(
 
 	case "ddgr":
 		return Search, SearchPPA, nil
+
+	case "github":
+		p := NewGitHubProvider(githubToken, client)
+		return p.Search, nil, nil
+
+	case "launchpad":
+		p := NewLaunchpadProvider(fetch)
+		return p.Search, nil, nil
 
 	default:
 		return nil, nil, fmt.Errorf("unsupported search backend %q (supported: auto, kagi, brave, searxng, ddgr, github, launchpad)", mode)

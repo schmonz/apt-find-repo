@@ -284,6 +284,7 @@ func (f Finder) Find(ctx context.Context, pattern, page string) (Result, error) 
 	page = strings.TrimSpace(page)
 	var pages []string
 	var allowedPrerelease map[string]bool
+	var primarySearchErr error
 
 	if page != "" {
 		pages = []string{page}
@@ -294,35 +295,42 @@ func (f Finder) Find(ctx context.Context, pattern, page string) (Result, error) 
 		}
 		found, err := f.Search(ctx, pattern)
 		if err != nil {
-			if ctx.Err() != nil {
+			if errors.Is(err, context.Canceled) || ctx.Err() != nil {
 				return Result{}, stopError(ctx, pattern, newDiscoveryStats(), err)
 			}
-			return Result{}, fmt.Errorf("search repositories for %q: %w", pattern, fatalError(ctx, err))
+			if f.FallbackSearch == nil {
+				return Result{}, fmt.Errorf("search repositories for %q: %w", pattern, fatalError(ctx, err))
+			}
+			primarySearchErr = err
+			f.logf("primary search failed for %q: %v", pattern, err)
+		} else {
+			pages = dedupURLs(found)
 		}
-		pages = dedupURLs(found)
 	}
 
 	stats := newDiscoveryStats()
 	seenPages := make(map[string]bool)
 	seenCandidates := make(map[string]bool)
 
-	res, found, err := f.searchPages(ctx, pattern, pages, allowedPrerelease, seenPages, seenCandidates, stats)
-	if err != nil {
-		return Result{}, err
-	}
-	if found {
-		return res, nil
+	if len(pages) > 0 {
+		res, found, err := f.searchPages(ctx, pattern, pages, allowedPrerelease, seenPages, seenCandidates, stats)
+		if err != nil {
+			return Result{}, err
+		}
+		if found {
+			return res, nil
+		}
 	}
 
 	if page == "" && f.FallbackSearch != nil && ctx.Err() == nil {
 		fallbackPages, fbErr := f.FallbackSearch(ctx, pattern)
 		if fbErr != nil {
-			if isFatalDiscoveryError(ctx, fbErr) {
+			if errors.Is(fbErr, context.Canceled) || ctx.Err() != nil {
 				return Result{}, stopError(ctx, pattern, stats, fbErr)
 			}
 			f.logf("fallback search failed for %q: %v", pattern, fbErr)
 		} else {
-			res, found, err = f.searchPages(ctx, pattern, dedupURLs(fallbackPages), allowedPrerelease, seenPages, seenCandidates, stats)
+			res, found, err := f.searchPages(ctx, pattern, dedupURLs(fallbackPages), allowedPrerelease, seenPages, seenCandidates, stats)
 			if err != nil {
 				return Result{}, err
 			}
@@ -333,6 +341,9 @@ func (f Finder) Find(ctx context.Context, pattern, page string) (Result, error) 
 	}
 
 	if stats.pagesTried == 0 {
+		if primarySearchErr != nil {
+			return Result{}, fmt.Errorf("search repositories for %q: %w", pattern, fatalError(ctx, primarySearchErr))
+		}
 		stats.addReason("no search results")
 	}
 	return Result{}, exhaustionError(pattern, stats)
@@ -359,25 +370,42 @@ func (f Finder) searchPages(
 		}
 
 		stats.pagesTried++
-		body, err := f.Fetch(ctx, pageURL)
-		if err != nil {
-			if isFatalDiscoveryError(ctx, err) {
-				if errors.Is(fatalError(ctx, err), context.DeadlineExceeded) {
-					return Result{}, false, stopError(ctx, pattern, stats, err)
+		var rawCandidates []Candidate
+		if strings.HasPrefix(strings.ToLower(strings.TrimSpace(pageURL)), "ppa:") {
+			cands, ppaErr := ppaCandidates(ctx, f.Fetch, pageURL, strings.TrimSpace(pageURL), f.System)
+			if ppaErr != nil {
+				if isFatalDiscoveryError(ctx, ppaErr) {
+					if errors.Is(fatalError(ctx, ppaErr), context.DeadlineExceeded) {
+						return Result{}, false, stopError(ctx, pattern, stats, ppaErr)
+					}
+					return Result{}, false, fmt.Errorf("resolve %s: %w", pageURL, fatalError(ctx, ppaErr))
 				}
-				return Result{}, false, fmt.Errorf("fetch %s: %w", pageURL, fatalError(ctx, err))
+				stats.addReason(reasonPPALookup)
+				f.logf("page=%s reason=%s err=%v", pageURL, reasonPPALookup, ppaErr)
+				continue
 			}
-			stats.addReason(reasonPageFetch)
-			f.logf("page=%s reason=%s err=%v", pageURL, reasonPageFetch, err)
-			continue
-		}
-		if err := ctx.Err(); err != nil {
-			return Result{}, false, stopError(ctx, pattern, stats, err)
-		}
+			rawCandidates = cands
+		} else {
+			body, err := f.Fetch(ctx, pageURL)
+			if err != nil {
+				if isFatalDiscoveryError(ctx, err) {
+					if errors.Is(fatalError(ctx, err), context.DeadlineExceeded) {
+						return Result{}, false, stopError(ctx, pattern, stats, err)
+					}
+					return Result{}, false, fmt.Errorf("fetch %s: %w", pageURL, fatalError(ctx, err))
+				}
+				stats.addReason(reasonPageFetch)
+				f.logf("page=%s reason=%s err=%v", pageURL, reasonPageFetch, err)
+				continue
+			}
+			if err := ctx.Err(); err != nil {
+				return Result{}, false, stopError(ctx, pattern, stats, err)
+			}
 
-		rawCandidates, err := f.collectPageCandidates(ctx, pageURL, body, stats)
-		if err != nil {
-			return Result{}, false, stopError(ctx, pattern, stats, err)
+			rawCandidates, err = f.collectPageCandidates(ctx, pageURL, body, stats)
+			if err != nil {
+				return Result{}, false, stopError(ctx, pattern, stats, err)
+			}
 		}
 
 		ranked, rejected := rankCandidates(rawCandidates, f.System, allowedPrerelease)

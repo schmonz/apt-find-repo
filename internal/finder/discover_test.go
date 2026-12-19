@@ -1257,3 +1257,78 @@ echo "deb [signed-by=/etc/apt/keyrings/p2.gpg] https://p2.test/apt noble main"</
 		})
 	})
 }
+
+func TestFindDirectPPASearchResult(t *testing.T) {
+	const fp = "0123456789ABCDEF0123456789ABCDEF01234567"
+	launchpadAPI := "https://api.launchpad.net/1.0/~jlbarriere68/+archive/ubuntu/noson-app"
+	var apiCalls int
+
+	f := Finder{
+		System: SystemInfo{OSName: "ubuntu", Codename: "noble", Architecture: "amd64"},
+		Search: func(_ context.Context, _ string) ([]string, error) {
+			return nil, fmt.Errorf("ddgr (%w): HTTP Error 202", errSearchRateLimited)
+		},
+		FallbackSearch: func(_ context.Context, _ string) ([]string, error) {
+			return []string{"ppa:jlbarriere68/noson-app"}, nil
+		},
+		Fetch: func(_ context.Context, rawURL string) ([]byte, error) {
+			if rawURL == launchpadAPI {
+				apiCalls++
+				return []byte(`{"signing_key_fingerprint":"` + fp + `"}`), nil
+			}
+			t.Fatalf("unexpected Fetch URL %q (ppa: ref must not be fetched as HTTP page)", rawURL)
+			return nil, nil
+		},
+		Verify: func(_ context.Context, cand Candidate, pattern string) (Result, error) {
+			if cand.Source.URI != "https://ppa.launchpadcontent.net/jlbarriere68/noson-app/ubuntu" || cand.Fingerprint != fp {
+				t.Fatalf("unexpected candidate: %+v", cand)
+			}
+			return Result{
+				Candidate: cand,
+				Key:       Key{Data: []byte("key"), Extension: ".asc", Fingerprint: fp},
+				Packages:  []string{"noson-app"},
+			}, nil
+		},
+	}
+
+	got, err := f.Find(context.Background(), "noson*", "")
+	if err != nil {
+		t.Fatalf("Find failed: %v", err)
+	}
+	if apiCalls != 1 {
+		t.Fatalf("expected 1 Launchpad API call, got %d", apiCalls)
+	}
+	if !slices.Equal(got.Packages, []string{"noson-app"}) {
+		t.Fatalf("unexpected packages: %v", got.Packages)
+	}
+}
+
+func TestFindFallbackMissingDDGRPreservesExhaustionError(t *testing.T) {
+	f := Finder{
+		System: SystemInfo{OSName: "ubuntu", Codename: "noble", Architecture: "amd64"},
+		Search: func(_ context.Context, _ string) ([]string, error) {
+			return []string{"https://example.test/docs"}, nil
+		},
+		FallbackSearch: func(_ context.Context, _ string) ([]string, error) {
+			return nil, fmt.Errorf("ddgr not found: %w", exec.ErrNotFound)
+		},
+		Fetch: func(_ context.Context, _ string) ([]byte, error) {
+			return []byte("<html><body>no apt repo here</body></html>"), nil
+		},
+		Verify: func(_ context.Context, cand Candidate, _ string) (Result, error) {
+			t.Fatalf("unexpected Verify call for %+v", cand)
+			return Result{}, nil
+		},
+	}
+
+	_, err := f.Find(context.Background(), "demo*", "")
+	if err == nil {
+		t.Fatal("expected exhaustion error")
+	}
+	if errors.Is(err, exec.ErrNotFound) {
+		t.Fatalf("fallback missing ddgr masked exhaustion error: %v", err)
+	}
+	if !strings.Contains(err.Error(), "after checking 1 page") {
+		t.Fatalf("expected exhaustion summary, got %v", err)
+	}
+}
