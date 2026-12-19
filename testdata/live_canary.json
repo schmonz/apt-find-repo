@@ -89,6 +89,16 @@
     "expected_uri": "https://apt.postgresql.org/pub/repos/apt"
   },
   {
+    "name": "paseo-flat-github-releases",
+    "mode": "url",
+    "query": "paseo",
+    "url": "https://hazptr.github.io/paseo-packages/",
+    "target": { "OSName": "ubuntu", "Codename": "resolute", "Architecture": "amd64" },
+    "expected_uri": "https://github.com/",
+    "expected_suite": "hazptr/paseo-packages/releases/download/apt/",
+    "expected_package": "paseo"
+  },
+  {
     "name": "launchpad-noson",
     "mode": "launchpad",
     "query": "noson*",

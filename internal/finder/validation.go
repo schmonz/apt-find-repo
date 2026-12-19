@@ -337,14 +337,17 @@ func candidatePrereleaseTokens(c Candidate, sys SystemInfo) []string {
 	return found
 }
 
-func isGenericFlatSuite(dist string, allowedPrerelease map[string]bool) bool {
+func isCompatibleFlatSuite(dist string, allowed []string) bool {
 	trimmed := strings.Trim(dist, "/")
 	if trimmed == "" || trimmed == "." {
 		return true
 	}
-	parts := strings.Split(trimmed, "/")
-	last := parts[len(parts)-1]
-	return last == "stable" || last == "any" || allowedPrerelease[last]
+	for _, tok := range pathChannelTokens(trimmed) {
+		if isKnownReleaseCodename(tok) && !slices.Contains(allowed, tok) {
+			return false
+		}
+	}
+	return true
 }
 
 func isKnownReleaseCodename(tok string) bool {
@@ -435,7 +438,7 @@ func classifyCandidate(c Candidate, sys SystemInfo, allowedPrerelease map[string
 		}
 		return rankGeneric, "", true, ""
 	}
-	if dist == "/" || dist == "./" || (strings.HasSuffix(dist, "/") && isGenericFlatSuite(dist, allowedPrerelease)) {
+	if dist == "/" || dist == "./" || (strings.HasSuffix(dist, "/") && isCompatibleFlatSuite(dist, allowed)) {
 		if hasIncompatiblePathCodename(c.Source.URI, allowed) {
 			return 0, "", false, "incompatible release suite"
 		}
