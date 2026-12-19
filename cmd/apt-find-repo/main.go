@@ -21,6 +21,7 @@ func main() {
 
 	opts, _ := parseCLIArgs(os.Args[1:], io.Discard)
 	verbose := opts.verbose
+	searchMode := opts.search
 	find := func(ctx context.Context, pattern, page string) (finder.Result, error) {
 		sysInfo, err := finder.DetectSystem()
 		if err != nil {
@@ -31,11 +32,18 @@ func main() {
 		if verbose {
 			logOut = os.Stderr
 		}
+		var primarySearch, fallbackSearch func(context.Context, string) ([]string, error)
+		if strings.TrimSpace(page) == "" {
+			primarySearch, fallbackSearch, err = finder.NewConfiguredSearch(searchMode, nil, logOut)
+			if err != nil {
+				return finder.Result{}, err
+			}
+		}
 		f := finder.Finder{
 			System:         *sysInfo,
 			Fetch:          fetch,
-			Search:         finder.Search,
-			FallbackSearch: finder.SearchPPA,
+			Search:         primarySearch,
+			FallbackSearch: fallbackSearch,
 			Verify:         finder.NewVerifier(fetch, *sysInfo),
 			Log:            logOut,
 		}
@@ -63,7 +71,17 @@ type cliOptions struct {
 	verbose bool
 	dryRun  bool
 	exact   bool
+	search  string
 	posArgs []string
+}
+
+func isValidSearchMode(mode string) bool {
+	switch mode {
+	case "auto", "kagi", "brave", "searxng", "ddgr", "github", "launchpad":
+		return true
+	default:
+		return false
+	}
 }
 
 func parseCLIArgs(args []string, stderr io.Writer) (cliOptions, error) {
@@ -73,16 +91,24 @@ func parseCLIArgs(args []string, stderr io.Writer) (cliOptions, error) {
 	fs.BoolVar(&opts.verbose, "v", false, "verbose output")
 	fs.BoolVar(&opts.dryRun, "dry-run", false, "preview repository configuration without writing files")
 	fs.BoolVar(&opts.exact, "exact", false, "match exact package name instead of prefix")
+	fs.StringVar(&opts.search, "search", "auto", "search backend: auto, kagi, brave, searxng, ddgr, github, launchpad")
 	fs.Usage = func() { printUsage(stderr) }
 	if err := fs.Parse(args); err != nil {
 		return cliOptions{}, err
+	}
+	opts.search = strings.ToLower(strings.TrimSpace(opts.search))
+	if opts.search == "" {
+		opts.search = "auto"
+	}
+	if !isValidSearchMode(opts.search) {
+		return cliOptions{}, fmt.Errorf("unsupported --search backend %q (supported: auto, kagi, brave, searxng, ddgr, github, launchpad)", opts.search)
 	}
 	opts.posArgs = fs.Args()
 	return opts, nil
 }
 
 func printUsage(w io.Writer) {
-	fmt.Fprintf(w, "Usage: apt-find-repo [-v] [--dry-run] [--exact] <package-glob> [url]\n")
+	fmt.Fprintf(w, "Usage: apt-find-repo [-v] [--dry-run] [--exact] [--search <backend>] <package-glob> [url]\n")
 	fmt.Fprintf(w, "\n")
 	fmt.Fprintf(w, "Finds a signed repository and validates that it provides packages matching\n")
 	fmt.Fprintf(w, "the glob pattern, then configures apt to use it.\n")

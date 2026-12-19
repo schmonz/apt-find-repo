@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -325,5 +326,50 @@ func TestRunNilApply(t *testing.T) {
 	}
 	if findCalled {
 		t.Fatal("find must not be called when !dryRun && apply == nil")
+	}
+}
+
+func TestParseCLIArgsSearchFlag(t *testing.T) {
+	opts, err := parseCLIArgs([]string{"noson"}, io.Discard)
+	if err != nil || opts.search != "auto" {
+		t.Fatalf("default search = %q err=%v, want auto", opts.search, err)
+	}
+	for _, mode := range []string{"auto", "kagi", "brave", "searxng", "ddgr", "github", "launchpad"} {
+		opts, err := parseCLIArgs([]string{"--search", mode, "noson"}, io.Discard)
+		if err != nil || opts.search != mode {
+			t.Fatalf("mode %q: got %q err=%v", mode, opts.search, err)
+		}
+	}
+	if _, err := parseCLIArgs([]string{"--search", "frogfind", "noson"}, io.Discard); err == nil {
+		t.Fatal("expected error for unknown --search frogfind")
+	}
+}
+
+func TestRunSearchFlag(t *testing.T) {
+	var findCalls, applyCalls int
+	find := func(_ context.Context, _, _ string) (finder.Result, error) {
+		findCalls++
+		return sampleResult(), nil
+	}
+	apply := func(_ string, _ finder.Result) error {
+		applyCalls++
+		return nil
+	}
+
+	var out, errBuf bytes.Buffer
+	if err := run(context.Background(), []string{"--search", "frogfind", "noson"}, &out, &errBuf, find, apply); err == nil {
+		t.Fatal("expected error for invalid --search mode")
+	}
+	if findCalls != 0 || applyCalls != 0 {
+		t.Fatalf("expected 0 find/apply calls on invalid --search, got %d/%d", findCalls, applyCalls)
+	}
+
+	out.Reset()
+	errBuf.Reset()
+	if err := run(context.Background(), []string{"--dry-run", "--search", "launchpad", "noson", "https://example.test/docs"}, &out, &errBuf, find, apply); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if findCalls != 1 || applyCalls != 0 {
+		t.Fatalf("expected 1 find and 0 apply calls, got %d/%d", findCalls, applyCalls)
 	}
 }
