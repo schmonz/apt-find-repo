@@ -6,7 +6,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"net/http"
 	"net/url"
+	"os"
 	"os/exec"
 	"slices"
 	"strings"
@@ -140,6 +143,148 @@ var excludedSearchRules = []excludedRule{
 type SearchProvider interface {
 	Name() string
 	Search(ctx context.Context, pattern string) ([]string, error)
+}
+
+type funcSearchProvider struct {
+	name string
+	fn   func(context.Context, string) ([]string, error)
+}
+
+func (p funcSearchProvider) Name() string { return p.name }
+
+func (p funcSearchProvider) Search(ctx context.Context, pattern string) ([]string, error) {
+	return p.fn(ctx, pattern)
+}
+
+// NewDDGRProvider returns a SearchProvider backed by ddgr for general APT repository queries.
+func NewDDGRProvider() SearchProvider {
+	return funcSearchProvider{name: "ddgr", fn: Search}
+}
+
+// NewDDGRPPAProvider returns a SearchProvider backed by ddgr for PPA queries.
+func NewDDGRPPAProvider() SearchProvider {
+	return funcSearchProvider{name: "ddgr-ppa", fn: SearchPPA}
+}
+
+// NewMultiSearch combines providers in priority order, failing over gracefully when an
+// individual provider is rate-limited, missing, or returns no usable results. When
+// stopOnFirstHit is true, it returns as soon as one provider yields results; otherwise
+// it merges and deduplicates results across all providers.
+func NewMultiSearch(providers []SearchProvider, stopOnFirstHit bool, log io.Writer) func(context.Context, string) ([]string, error) {
+	list := slices.Clone(providers)
+	return func(ctx context.Context, pattern string) ([]string, error) {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		var (
+			combined []string
+			seen     = make(map[string]bool)
+			lastErr  error
+		)
+		for _, p := range list {
+			if p == nil {
+				continue
+			}
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
+			urls, err := p.Search(ctx, pattern)
+			if err != nil {
+				if errors.Is(err, context.Canceled) || ctx.Err() != nil {
+					return nil, err
+				}
+				lastErr = err
+				if log != nil {
+					fmt.Fprintf(log, "search provider=%s reason=%v\n", p.Name(), err)
+				}
+				continue
+			}
+			added := 0
+			for _, u := range urls {
+				key := strings.TrimSpace(u)
+				if key == "" || seen[key] {
+					continue
+				}
+				seen[key] = true
+				combined = append(combined, key)
+				added++
+			}
+			if stopOnFirstHit && added > 0 {
+				return combined, nil
+			}
+		}
+		if len(combined) > 0 {
+			return combined, nil
+		}
+		if lastErr != nil {
+			return nil, lastErr
+		}
+		return nil, fmt.Errorf("no search providers returned candidates")
+	}
+}
+
+// NewConfiguredSearch builds primary and optional fallback search functions for the
+// selected backend mode ("auto", "kagi", "brave", "searxng", "ddgr", "github", "launchpad").
+func NewConfiguredSearch(mode string, client *http.Client, log io.Writer) (func(context.Context, string) ([]string, error), func(context.Context, string) ([]string, error), error) {
+	m := strings.ToLower(strings.TrimSpace(mode))
+	if m == "" {
+		m = "auto"
+	}
+
+	kagiKey := strings.TrimSpace(os.Getenv("KAGI_API_KEY"))
+	braveKey := strings.TrimSpace(os.Getenv("BRAVE_API_KEY"))
+	searxURL := strings.TrimSpace(os.Getenv("APT_FIND_REPO_SEARXNG_URL"))
+
+	switch m {
+	case "auto":
+		var primary []SearchProvider
+		if kagiKey != "" {
+			primary = append(primary, NewKagiProvider(kagiKey, client))
+		}
+		if braveKey != "" {
+			primary = append(primary, NewBraveProvider(braveKey, client))
+		}
+		if searxURL != "" {
+			sp, err := NewSearXNGProvider(searxURL, client)
+			if err != nil {
+				return nil, nil, err
+			}
+			primary = append(primary, sp)
+		}
+		primary = append(primary, NewDDGRProvider())
+		fallback := []SearchProvider{NewDDGRPPAProvider()}
+		return NewMultiSearch(primary, true, log), NewMultiSearch(fallback, false, log), nil
+
+	case "kagi":
+		if kagiKey == "" {
+			return nil, nil, fmt.Errorf("search backend %q requires KAGI_API_KEY", m)
+		}
+		p := NewKagiProvider(kagiKey, client)
+		return p.Search, nil, nil
+
+	case "brave":
+		if braveKey == "" {
+			return nil, nil, fmt.Errorf("search backend %q requires BRAVE_API_KEY", m)
+		}
+		p := NewBraveProvider(braveKey, client)
+		return p.Search, nil, nil
+
+	case "searxng":
+		if searxURL == "" {
+			return nil, nil, fmt.Errorf("search backend %q requires APT_FIND_REPO_SEARXNG_URL", m)
+		}
+		p, err := NewSearXNGProvider(searxURL, client)
+		if err != nil {
+			return nil, nil, err
+		}
+		return p.Search, nil, nil
+
+	case "ddgr":
+		return Search, SearchPPA, nil
+
+	default:
+		return nil, nil, fmt.Errorf("unsupported search backend %q (supported: auto, kagi, brave, searxng, ddgr, github, launchpad)", mode)
+	}
 }
 
 // Search invokes ddgr with a 15-second context cap to discover up to ten ranked

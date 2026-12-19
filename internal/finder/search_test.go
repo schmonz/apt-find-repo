@@ -1,6 +1,7 @@
 package finder
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -353,6 +354,127 @@ printf '[{"url":"https://old.reddit.com/r/linux"},{"url":"https://launchpad.net/
 		}
 		if !slices.Equal(urls, []string{"https://launchpad.net/~demo/+archive/ubuntu/ppa"}) {
 			t.Fatalf("got %v", urls)
+		}
+	})
+}
+
+type stubSearchProvider struct {
+	name   string
+	calls  int
+	result []string
+	err    error
+}
+
+func (s *stubSearchProvider) Name() string { return s.name }
+
+func (s *stubSearchProvider) Search(ctx context.Context, pattern string) ([]string, error) {
+	s.calls++
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	return s.result, s.err
+}
+
+func TestMultiSearch(t *testing.T) {
+	t.Run("fails-over-on-rate-limit-and-missing-binary", func(t *testing.T) {
+		p1 := &stubSearchProvider{name: "brave", err: fmt.Errorf("brave (%w): HTTP 429", errSearchRateLimited)}
+		p2 := &stubSearchProvider{name: "ddgr", err: fmt.Errorf("ddgr not found: %w", exec.ErrNotFound)}
+		p3 := &stubSearchProvider{name: "github", result: []string{"https://github.com/org/demo", "https://github.com/org/demo"}}
+
+		var log bytes.Buffer
+		fn := NewMultiSearch([]SearchProvider{p1, p2, p3}, true, &log)
+		urls, err := fn(context.Background(), "demo*")
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if !slices.Equal(urls, []string{"https://github.com/org/demo"}) {
+			t.Fatalf("urls = %v", urls)
+		}
+		if p1.calls != 1 || p2.calls != 1 || p3.calls != 1 {
+			t.Fatalf("calls = %d,%d,%d", p1.calls, p2.calls, p3.calls)
+		}
+		if !strings.Contains(log.String(), "brave") || !strings.Contains(log.String(), "ddgr") {
+			t.Fatalf("expected provider failures logged, got:\n%s", log.String())
+		}
+	})
+
+	t.Run("stop-on-first-hit-vs-merge", func(t *testing.T) {
+		p1 := &stubSearchProvider{name: "p1", result: []string{"https://a.example/one", "https://shared.example/x"}}
+		p2 := &stubSearchProvider{name: "p2", result: []string{"https://shared.example/x", "https://b.example/two"}}
+
+		chain := NewMultiSearch([]SearchProvider{p1, p2}, true, nil)
+		gotChain, err := chain(context.Background(), "demo")
+		if err != nil || !slices.Equal(gotChain, []string{"https://a.example/one", "https://shared.example/x"}) || p2.calls != 0 {
+			t.Fatalf("chain got=%v err=%v p2.calls=%d", gotChain, err, p2.calls)
+		}
+
+		p1.calls, p2.calls = 0, 0
+		merged := NewMultiSearch([]SearchProvider{p1, p2}, false, nil)
+		gotMerged, err := merged(context.Background(), "demo")
+		if err != nil || !slices.Equal(gotMerged, []string{"https://a.example/one", "https://shared.example/x", "https://b.example/two"}) {
+			t.Fatalf("merged got=%v err=%v", gotMerged, err)
+		}
+	})
+
+	t.Run("stops-immediately-on-canceled-context", func(t *testing.T) {
+		p1 := &stubSearchProvider{name: "p1", err: context.Canceled}
+		p2 := &stubSearchProvider{name: "p2", result: []string{"https://never.example"}}
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+
+		fn := NewMultiSearch([]SearchProvider{p1, p2}, false, nil)
+		_, err := fn(ctx, "demo")
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("expected context.Canceled, got %v", err)
+		}
+		if p2.calls != 0 {
+			t.Fatalf("expected p2 not called after cancellation, got %d", p2.calls)
+		}
+	})
+
+	t.Run("returns-error-when-all-providers-fail", func(t *testing.T) {
+		p1 := &stubSearchProvider{name: "p1", err: errors.New("boom1")}
+		p2 := &stubSearchProvider{name: "p2", err: errors.New("boom2")}
+		fn := NewMultiSearch([]SearchProvider{p1, p2}, true, nil)
+		_, err := fn(context.Background(), "demo")
+		if err == nil || !strings.Contains(err.Error(), "boom2") {
+			t.Fatalf("expected combined/last error, got %v", err)
+		}
+	})
+}
+
+func TestConfiguredSearch(t *testing.T) {
+	t.Run("rejects-unknown-mode", func(t *testing.T) {
+		if _, _, err := NewConfiguredSearch("frogfind", nil, nil); err == nil {
+			t.Fatal("expected error for unknown mode frogfind")
+		}
+	})
+
+	t.Run("rejects-unconfigured-explicit-api-mode", func(t *testing.T) {
+		t.Setenv("KAGI_API_KEY", "")
+		t.Setenv("BRAVE_API_KEY", "")
+		t.Setenv("APT_FIND_REPO_SEARXNG_URL", "")
+		for _, mode := range []string{"kagi", "brave", "searxng"} {
+			if _, _, err := NewConfiguredSearch(mode, nil, nil); err == nil {
+				t.Fatalf("expected error for unconfigured %q", mode)
+			}
+		}
+	})
+
+	t.Run("rejects-non-https-searxng-env", func(t *testing.T) {
+		t.Setenv("APT_FIND_REPO_SEARXNG_URL", "http://searx.example.com")
+		if _, _, err := NewConfiguredSearch("searxng", nil, nil); err == nil {
+			t.Fatal("expected error for non-https remote SearXNG URL")
+		}
+	})
+
+	t.Run("auto-accepts-empty-env", func(t *testing.T) {
+		t.Setenv("KAGI_API_KEY", "")
+		t.Setenv("BRAVE_API_KEY", "")
+		t.Setenv("APT_FIND_REPO_SEARXNG_URL", "")
+		primary, fallback, err := NewConfiguredSearch("auto", nil, nil)
+		if err != nil || primary == nil || fallback == nil {
+			t.Fatalf("auto got primary=%v fallback=%v err=%v", primary != nil, fallback != nil, err)
 		}
 	})
 }
