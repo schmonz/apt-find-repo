@@ -99,6 +99,16 @@
     "expected_package": "paseo"
   },
   {
+    "name": "signal-desktop-universal-sources",
+    "mode": "url",
+    "query": "signal-desktop",
+    "url": "https://signal.org/download/linux/",
+    "target": { "OSName": "ubuntu", "Codename": "resolute", "Architecture": "amd64" },
+    "expected_uri": "https://updates.signal.org/desktop/apt",
+    "expected_suite": "xenial",
+    "expected_package": "signal-desktop"
+  },
+  {
     "name": "launchpad-noson",
     "mode": "launchpad",
     "query": "noson*",

@@ -537,7 +537,7 @@ func (f Finder) collectPageCandidates(ctx context.Context, pageURL string, body 
 	}
 
 	var candidates []Candidate
-	appendPaired := func(ev Evidence) {
+	appendPaired := func(ev Evidence, listURL string) {
 		if len(ev.Keys) == 0 || len(ev.Sources) == 0 {
 			return
 		}
@@ -546,6 +546,11 @@ func (f Finder) collectPageCandidates(ctx context.Context, pageURL string, body 
 			stats.addReason(reasonPairAmbig)
 			f.logf("page=%s reason=%s err=%v", pageURL, reasonPairAmbig, err)
 			return
+		}
+		if listURL != "" {
+			for i := range paired {
+				paired[i].ListURL = listURL
+			}
 		}
 		candidates = append(candidates, paired...)
 	}
@@ -571,7 +576,7 @@ func (f Finder) collectPageCandidates(ctx context.Context, pageURL string, body 
 			if len(listEv.Keys) == 0 && len(fallbackKeys.Keys) > 0 {
 				listEv = mergeEvidence(fallbackKeys, listEv)
 			}
-			appendPaired(listEv)
+			appendPaired(listEv, listURL)
 			ppas = append(ppas, listEv.PPAs...)
 		}
 		return ppas, nil
@@ -611,7 +616,7 @@ func (f Finder) collectPageCandidates(ctx context.Context, pageURL string, body 
 	}
 
 	for _, g := range groups {
-		appendPaired(g)
+		appendPaired(g, "")
 		ppas, err := expandLists(g, Evidence{}, g.Lists)
 		if err != nil {
 			return nil, err
@@ -636,7 +641,7 @@ func (f Finder) collectPageCandidates(ctx context.Context, pageURL string, body 
 				if len(sgForPair.Keys) == 0 && len(gFallback.Keys) > 0 {
 					sgForPair = mergeEvidence(gFallback, sgForPair)
 				}
-				appendPaired(sgForPair)
+				appendPaired(sgForPair, "")
 				sgPPAs, err := expandLists(sg, gFallback, sg.Lists)
 				if err != nil {
 					return nil, err

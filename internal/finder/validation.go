@@ -12,6 +12,7 @@ import (
 // Candidate represents one paired signing key and structured APT source from a page.
 type Candidate struct {
 	Page        string
+	ListURL     string
 	KeyURL      string
 	Fingerprint string
 	Fallback    string
@@ -444,7 +445,38 @@ func classifyCandidate(c Candidate, sys SystemInfo, allowedPrerelease map[string
 		}
 		return rankGeneric, "", true, ""
 	}
+	if isUniversalVendorListFallback(c, dist) {
+		return rankFallback, fmt.Sprintf("vendor-specified suite %s (on %s %s)", dist, osName, codename), true, ""
+	}
 	return 0, "", false, "incompatible release suite"
+}
+
+func isUniversalVendorListFallback(c Candidate, dist string) bool {
+	if strings.TrimSpace(c.ListURL) == "" || !IsUbuntuLTS(dist) {
+		return false
+	}
+	for _, raw := range []string{c.ListURL, c.Source.URI, c.KeyURL, c.Page} {
+		if urlHasDistroOrCodename(raw) {
+			return false
+		}
+	}
+	return true
+}
+
+func urlHasDistroOrCodename(raw string) bool {
+	if strings.TrimSpace(raw) == "" {
+		return false
+	}
+	u, err := url.Parse(raw)
+	if err != nil {
+		return true
+	}
+	for _, tok := range pathChannelTokens(u.Path) {
+		if tok == "ubuntu" || tok == "debian" || isKnownReleaseCodename(tok) {
+			return true
+		}
+	}
+	return false
 }
 
 func isNativeSuffixedSuite(dist, native string) bool {

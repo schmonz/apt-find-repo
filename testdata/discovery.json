@@ -441,5 +441,25 @@
     "expected_suite": "noble-pgdg",
     "expected_key_url": "https://www.postgresql.org/media/keys/ACCC4CF8.asc",
     "expected_package": "postgresql"
+  },
+  {
+    "name": "signal-desktop-universal-sources",
+    "page_url": "https://signal.org/download/linux/",
+    "page_file": "webpages/signal-official.html",
+    "page_source": "saved webpage fixture",
+    "target": { "OSName": "ubuntu", "Codename": "resolute", "Architecture": "amd64" },
+    "query": "signal-desktop",
+    "synthetic_links": {
+      "https://updates.signal.org/static/desktop/apt/signal-desktop.sources": "Types: deb\nURIs: https://updates.signal.org/desktop/apt\nSuites: xenial\nComponents: main\nArchitectures: amd64\nSigned-By: /usr/share/keyrings/signal-desktop-keyring.gpg\n"
+    },
+    "available_packages": {
+      "https://updates.signal.org/desktop/apt|xenial": ["signal-desktop"]
+    },
+    "packages_source": "synthetic",
+    "evidence_note": "Saved Signal HTML with synthetic signal-desktop.sources (universal xenial suite accepted as labeled fallback when no URL carries a distro/codename).",
+    "expected_uri": "https://updates.signal.org/desktop/apt",
+    "expected_suite": "xenial",
+    "expected_key_url": "https://updates.signal.org/desktop/apt/keys.asc",
+    "expected_package": "signal-desktop"
   }
 ]

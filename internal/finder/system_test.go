@@ -685,6 +685,27 @@ func TestClassifyCandidate(t *testing.T) {
 			wantOK: false,
 		},
 		{
+			name: "universal-vendor-sources-list-xenial-labeled-fallback",
+			cand: Candidate{
+				Page:    "https://signal.org/download/linux/",
+				ListURL: "https://updates.signal.org/static/desktop/apt/signal-desktop.sources",
+				KeyURL:  "https://updates.signal.org/desktop/apt/keys.asc",
+				Source:  Source{URI: "https://updates.signal.org/desktop/apt", Suite: "xenial", Components: []string{"main"}},
+			},
+			wantOK:   true,
+			wantTier: rankFallback,
+		},
+		{
+			name: "release-specific-list-url-not-universal-fallback",
+			cand: Candidate{
+				Page:    "https://tailscale.com/download/linux/ubuntu-2204",
+				ListURL: "https://pkgs.tailscale.com/stable/ubuntu/focal.tailscale-keyring.list",
+				KeyURL:  "https://pkgs.tailscale.com/stable/ubuntu/focal.noarmor.gpg",
+				Source:  Source{URI: "https://pkgs.tailscale.com/stable/ubuntu", Suite: "focal", Components: []string{"main"}},
+			},
+			wantOK: false,
+		},
+		{
 			name: "unrelated-non-host-suite-rejected",
 			cand: Candidate{
 				KeyURL: "https://example.com/key.gpg",
